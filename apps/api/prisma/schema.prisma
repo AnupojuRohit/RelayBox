@@ -1,0 +1,99 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model SystemCheck {
+  id        String   @id @default(cuid())
+  checkedAt DateTime @default(now()) @map("checked_at")
+
+  @@map("system_checks")
+}
+
+enum DeliveryStatus {
+  PENDING
+  PROCESSING
+  SUCCEEDED
+  FAILED
+}
+
+model Destination {
+  id        String    @id @default(cuid())
+  name      String
+  url       String
+  secret    String
+  isActive  Boolean   @default(true) @map("is_active")
+  deletedAt DateTime? @map("deleted_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  deliveries Delivery[]
+
+  @@index([isActive, deletedAt])
+  @@map("destinations")
+}
+
+model Event {
+  id             String   @id @default(cuid())
+  type           String
+  payload        Json
+  idempotencyKey String?  @unique @map("idempotency_key")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  deliveries Delivery[]
+
+  @@index([type, createdAt])
+  @@map("events")
+}
+
+model Delivery {
+  id               String         @id @default(cuid())
+  eventId          String         @map("event_id")
+  destinationId    String         @map("destination_id")
+  status           DeliveryStatus @default(PENDING)
+  attemptCount     Int            @default(0) @map("attempt_count")
+  maxAttempts      Int            @default(5) @map("max_attempts")
+  nextAttemptAt    DateTime       @default(now()) @map("next_attempt_at")
+  lockedAt         DateTime?      @map("locked_at")
+  lockedBy         String?        @map("locked_by")
+  lastHttpStatus   Int?           @map("last_http_status")
+  lastErrorCode    String?        @map("last_error_code")
+  lastErrorMessage String?        @map("last_error_message")
+  completedAt      DateTime?      @map("completed_at")
+  createdAt        DateTime       @default(now()) @map("created_at")
+  updatedAt        DateTime       @updatedAt @map("updated_at")
+
+  event       Event             @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  destination Destination       @relation(fields: [destinationId], references: [id], onDelete: Restrict)
+  attempts    DeliveryAttempt[]
+
+  @@unique([eventId, destinationId])
+  @@index([status, nextAttemptAt])
+  @@index([status, lockedAt])
+  @@index([destinationId, createdAt])
+  @@index([eventId])
+  @@map("deliveries")
+}
+
+model DeliveryAttempt {
+  id              String   @id @default(cuid())
+  deliveryId      String   @map("delivery_id")
+  attemptNumber   Int      @map("attempt_number")
+  startedAt       DateTime @map("started_at")
+  completedAt     DateTime @map("completed_at")
+  httpStatus      Int?     @map("http_status")
+  responseSnippet String?  @map("response_snippet")
+  errorCode       String?  @map("error_code")
+  errorMessage    String?  @map("error_message")
+  durationMs      Int      @map("duration_ms")
+
+  delivery Delivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+
+  @@unique([deliveryId, attemptNumber])
+  @@index([deliveryId, startedAt])
+  @@map("delivery_attempts")
+}

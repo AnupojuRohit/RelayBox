@@ -1,0 +1,264 @@
+# RelayBox API Reference
+
+Base URL (local default): `http://localhost:3000`
+
+All request and response bodies use `application/json`.
+
+## Error Format
+
+Errors follow a consistent envelope:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request validation failed",
+    "details": [
+      {
+        "path": "url",
+        "message": "Destination URL is required"
+      }
+    ]
+  }
+}
+```
+
+Common error codes: `VALIDATION_ERROR` (400), `UNSAFE_DESTINATION` (400), `NOT_FOUND` (404), `CONFLICT` (409), `INTERNAL_SERVER_ERROR` (500).
+
+---
+
+## Health Endpoints
+
+### `GET /health`
+
+Verifies application-level liveness without touching the database.
+
+**Response `200 OK`**
+
+```json
+{
+  "status": "ok",
+  "service": "relaybox-api"
+}
+```
+
+### `GET /health/db`
+
+Executes `SELECT 1` against PostgreSQL.
+
+**Response `200 OK`**
+
+```json
+{
+  "status": "ok",
+  "database": "connected"
+}
+```
+
+**Response `503 Service Unavailable`**
+
+```json
+{
+  "status": "error",
+  "database": "disconnected",
+  "message": "Database connectivity check failed"
+}
+```
+
+---
+
+## Destinations
+
+### `POST /destinations`
+
+Registers a new webhook destination and generates a signing secret (`whsec_...`).
+
+> **Important:** The `secret` is returned **only** in the `201 Created` response. Store it securely; all subsequent `GET`/`PATCH` endpoints omit `secret`.
+
+**Request Body**
+
+```json
+{
+  "name": "Orders Service",
+  "url": "https://example.com/webhooks/orders",
+  "isActive": true
+}
+```
+
+**Response `201 Created`**
+
+```json
+{
+  "id": "cm4abc123...",
+  "name": "Orders Service",
+  "url": "https://example.com/webhooks/orders",
+  "isActive": true,
+  "secret": "whsec_...",
+  "createdAt": "2026-12-01T14:00:00.000Z",
+  "updatedAt": "2026-12-01T14:00:00.000Z"
+}
+```
+
+### `GET /destinations`
+
+Lists non-deleted destinations with optional filtering and pagination.
+
+Query parameters:
+- `isActive`: `true` | `false` (optional)
+- `limit`: `1..100` (default `50`)
+- `offset`: `>= 0` (default `0`)
+
+**Response `200 OK`**
+
+```json
+{
+  "items": [
+    {
+      "id": "cm4abc123...",
+      "name": "Orders Service",
+      "url": "https://example.com/webhooks/orders",
+      "isActive": true,
+      "createdAt": "2026-12-01T14:00:00.000Z",
+      "updatedAt": "2026-12-01T14:00:00.000Z"
+    }
+  ],
+  "total": 1,
+  "limit": 50,
+  "offset": 0
+}
+```
+
+### `GET /destinations/:id`
+
+Retrieves a single non-deleted destination (without `secret`). Returns `404` if not found or deleted.
+
+### `PATCH /destinations/:id`
+
+Updates `name`, `url`, and/or `isActive`. At least one field must be provided.
+
+**Request Body**
+
+```json
+{
+  "isActive": false
+}
+```
+
+**Response `200 OK`**: Updated destination object (without `secret`).
+
+### `DELETE /destinations/:id`
+
+Soft-deletes a destination (`deletedAt` set, `isActive` set to `false`) so historical `Delivery` and `DeliveryAttempt` records remain intact.
+
+**Response `200 OK`**
+
+```json
+{
+  "id": "cm4abc123...",
+  "deleted": true,
+  "deletedAt": "2026-12-01T14:05:00.000Z"
+}
+```
+
+---
+
+## Events
+
+### `POST /events`
+
+Ingests an event, persists it in PostgreSQL, and atomically creates `PENDING` delivery records for all active, non-deleted destinations.
+
+Optional header: `Idempotency-Key: <unique-string>` (or `idempotencyKey` in body).
+
+**Request Body**
+
+```json
+{
+  "type": "order.created",
+  "payload": {
+    "orderId": "ord_123",
+    "amountCents": 4900
+  }
+}
+```
+
+**Response `202 Accepted`** (new event)
+
+```json
+{
+  "event": {
+    "id": "cm4evt123...",
+    "type": "order.created",
+    "payload": { "orderId": "ord_123", "amountCents": 4900 },
+    "idempotencyKey": null,
+    "createdAt": "2026-12-01T14:01:00.000Z"
+  },
+  "deliveriesCreated": 1,
+  "deliveries": [
+    {
+      "id": "cm4del123...",
+      "destinationId": "cm4abc123...",
+      "status": "PENDING",
+      "attemptCount": 0,
+      "maxAttempts": 5,
+      "nextAttemptAt": "2026-12-01T14:01:00.000Z",
+      "createdAt": "2026-12-01T14:01:00.000Z"
+    }
+  ],
+  "deduplicated": false
+}
+```
+
+If an identical `Idempotency-Key` is submitted again, RelayBox returns `200 OK` with `"deduplicated": true`, `"deliveriesCreated": 0`, and the original event/deliveries.
+
+### `GET /events/:id`
+
+Retrieves an event and its associated deliveries (without destination secrets).
+
+---
+
+## Deliveries
+
+### `GET /deliveries`
+
+Lists deliveries with pagination and filters:
+- `status`: `PENDING` | `PROCESSING` | `SUCCEEDED` | `FAILED`
+- `eventId`: filter by event ID
+- `destinationId`: filter by destination ID
+- `limit`: `1..100` (default `50`)
+- `offset`: `>= 0` (default `0`)
+
+### `GET /deliveries/:id`
+
+Retrieves a delivery along with its event, destination metadata (no `secret`), and ordered `attempts` history.
+
+---
+
+## Consumer Webhook Verification
+
+RelayBox sends HTTP `POST` requests with the following headers:
+- `Content-Type: application/json`
+- `X-RelayBox-Event-Id`: Event ID
+- `X-RelayBox-Event-Type`: Event type
+- `X-RelayBox-Delivery-Id`: Delivery ID
+- `X-RelayBox-Attempt`: 1-based attempt number
+- `X-RelayBox-Signature`: `t=<unix_seconds>,v1=<hmac_sha256_hex>`
+
+Payload structure:
+
+```json
+{
+  "id": "cm4del123...",
+  "eventId": "cm4evt123...",
+  "type": "order.created",
+  "timestamp": "2026-12-01T14:01:00.123Z",
+  "data": { "orderId": "ord_123", "amountCents": 4900 }
+}
+```
+
+### Verifying `X-RelayBox-Signature` (Node.js)
+
+1. Split the header on `,` to extract `t` (Unix timestamp in seconds) and `v1` (hex HMAC-SHA256).
+2. Reject the request if `Math.abs(nowSeconds - Number(t)) > 300` (5-minute replay window).
+3. Compute `HMAC-SHA256(secret, `${t}.${rawBody}`)` over the **raw** UTF-8 request body.
+4. Compare the hex digest using `crypto.timingSafeEqual`.

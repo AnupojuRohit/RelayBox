@@ -1,0 +1,22 @@
+{
+  "name": "relaybox",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RelayBox — Developer-facing webhook delivery platform",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm --workspace=@relaybox/api run dev",
+    "worker:dev": "npm --workspace=@relaybox/api run worker:dev",
+    "worker": "npm --workspace=@relaybox/api run worker",
+    "build": "npm --workspace=@relaybox/api run build",
+    "typecheck": "npm --workspace=@relaybox/api run typecheck",
+    "test": "npm --workspace=@relaybox/api run test",
+    "prisma:generate": "npm --workspace=@relaybox/api run prisma:generate",
+    "prisma:migrate": "npm --workspace=@relaybox/api run prisma:migrate",
+    "prisma:migrate:deploy": "npm --workspace=@relaybox/api run prisma:migrate:deploy",
+    "db:up": "docker compose up -d postgres",
+    "db:down": "docker compose down"
+  }
+}
