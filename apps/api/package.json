@@ -16,6 +16,7 @@
     "prisma:migrate:deploy": "node --env-file-if-exists=../../.env ../../node_modules/prisma/build/index.js migrate deploy"
   },
   "dependencies": {
+    "@fastify/cors": "^11.4.3",
     "@prisma/client": "^6.5.0",
     "dotenv": "^16.4.7",
     "fastify": "^5.2.1",

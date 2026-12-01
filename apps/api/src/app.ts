@@ -1,3 +1,4 @@
+import cors from '@fastify/cors';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { PrismaClient } from '@prisma/client';
 import { prisma as defaultPrisma } from './db.js';
@@ -22,13 +23,25 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           },
   });
 
+  const allowedOrigins = env.CORS_ORIGIN.split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+  await app.register(cors, {
+    origin: allowedOrigins.length > 0 ? allowedOrigins : false,
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+  });
+
   registerErrorHandler(app);
 
   const db = options.prisma ?? defaultPrisma;
+  const urlSecurity = options.urlSecurity ?? {
+    allowPrivateNetworks: env.ALLOW_PRIVATE_DESTINATIONS,
+  };
 
   await registerRoutes(app, {
     prisma: db,
-    urlSecurity: options.urlSecurity,
+    urlSecurity,
   });
 
   return app;

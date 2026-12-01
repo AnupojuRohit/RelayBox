@@ -47,4 +47,10 @@ Before both destination registration (syntax check) and HTTP delivery (DNS resol
 **MVP Limitations:**
 - No per-destination rate limiting or circuit breaker yet.
 - Polling-based worker (`WORKER_POLL_INTERVAL_MS`, default 2s) rather than `LISTEN/NOTIFY` push wakeup.
-- No dead-letter replay endpoint yet (planned for Phase 3).
+
+## 6. Phase 3 & 4 Extensions
+
+- **Manual Retry vs. Event Replay**: Manual retry (`POST /deliveries/:id/retry`) transitions an existing `FAILED` delivery back to `PENDING` via an atomic conditional `UPDATE`, preserving its `DeliveryAttempt` history. Event replay (`POST /events/:id/replay`) creates new `isReplay: true` `Delivery` rows for selected active destinations, leaving original deliveries untouched. Consumers should remain idempotent using `X-RelayBox-Event-Id` or `X-RelayBox-Delivery-Id`.
+- **Worker Heartbeat**: Workers upsert `worker_heartbeats` at `WORKER_HEARTBEAT_INTERVAL_MS` (default 10s) and mark `STOPPED` on graceful shutdown; `/health/system` treats heartbeats older than 30s as stale.
+- **Local Receiver (`apps/receiver`)**: Standalone Fastify consumer persisting requests and simulation config in `apps/receiver/data/*.json` (single-process local-dev limitation).
+- **Dashboard (`apps/web`)**: Next.js App Router UI on port `3001` communicating with `apps/api` (`3000`) via CORS-configured JSON endpoints.

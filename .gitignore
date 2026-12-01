@@ -25,3 +25,7 @@ Thumbs.db
 # Testing / Coverage
 coverage/
 .vitest/
+
+# Local receiver persistence
+apps/receiver/data/
+.next/

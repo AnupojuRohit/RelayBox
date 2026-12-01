@@ -1,3 +1,4 @@
+import { DeliveryStatus } from '@prisma/client';
 import { z } from 'zod';
 
 export const eventIdParamSchema = z.object({
@@ -26,4 +27,20 @@ export const ingestEventSchema = z.object({
     .optional(),
 });
 
+export const listEventsQuerySchema = z.object({
+  type: z.string().trim().min(1).optional(),
+  eventId: z.string().trim().min(1).optional(),
+  status: z.nativeEnum(DeliveryStatus).optional(),
+  from: z.coerce.date().optional(),
+  to: z.coerce.date().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+export const replayEventSchema = z.object({
+  destinationIds: z.array(z.string().min(1)).min(1).max(100).optional(),
+});
+
 export type IngestEventInput = z.infer<typeof ingestEventSchema>;
+export type ListEventsQuery = z.infer<typeof listEventsQuerySchema>;
+export type ReplayEventInput = z.infer<typeof replayEventSchema>;

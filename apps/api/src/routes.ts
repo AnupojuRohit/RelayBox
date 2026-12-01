@@ -5,6 +5,7 @@ import type { UrlSecurityOptions } from './lib/url-security.js';
 import { registerDeliveryRoutes } from './modules/deliveries/deliveries.routes.js';
 import { registerDestinationRoutes } from './modules/destinations/destinations.routes.js';
 import { registerEventRoutes } from './modules/events/events.routes.js';
+import { registerMetricsRoutes } from './modules/metrics/metrics.routes.js';
 
 export interface RouteDeps {
   prisma: PrismaClient;
@@ -46,6 +47,10 @@ export async function registerRoutes(app: FastifyInstance, deps: RouteDeps): Pro
   });
 
   await registerDeliveryRoutes(app, {
+    prisma: deps.prisma,
+  });
+
+  await registerMetricsRoutes(app, {
     prisma: deps.prisma,
   });
 }

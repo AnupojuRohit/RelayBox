@@ -24,6 +24,7 @@ export interface DeliveryWorkerOptions {
   leaseTimeoutMs?: number;
   httpTimeoutMs?: number;
   baseRetryDelayMs?: number;
+  heartbeatIntervalMs?: number;
   urlSecurity?: UrlSecurityOptions;
 }
 
@@ -45,11 +46,14 @@ export class DeliveryWorker {
   private readonly leaseTimeoutMs: number;
   private readonly httpTimeoutMs: number;
   private readonly baseRetryDelayMs: number;
+  private readonly heartbeatIntervalMs: number;
   private readonly urlSecurity: UrlSecurityOptions | undefined;
 
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private inFlightPromise: Promise<unknown> | null = null;
+  private processedCount = 0;
+  private lastHeartbeatAtMs = 0;
 
   constructor(options: DeliveryWorkerOptions) {
     this.prisma = options.prisma;
@@ -61,6 +65,7 @@ export class DeliveryWorker {
     this.leaseTimeoutMs = options.leaseTimeoutMs ?? 30000;
     this.httpTimeoutMs = options.httpTimeoutMs ?? 10000;
     this.baseRetryDelayMs = options.baseRetryDelayMs ?? 1000;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 10000;
     this.urlSecurity = options.urlSecurity;
   }
 
@@ -71,6 +76,7 @@ export class DeliveryWorker {
       { workerId: this.workerId, pollIntervalMs: this.pollIntervalMs },
       'RelayBox delivery worker started',
     );
+    void this.recordHeartbeat('ACTIVE', true);
     this.scheduleNextTick(0);
   }
 
@@ -83,7 +89,36 @@ export class DeliveryWorker {
     if (this.inFlightPromise) {
       await this.inFlightPromise;
     }
+    await this.recordHeartbeat('STOPPED', true);
     this.logger.info({ workerId: this.workerId }, 'RelayBox delivery worker stopped');
+  }
+
+  private async recordHeartbeat(status: 'ACTIVE' | 'STOPPED', force = false): Promise<void> {
+    const nowMs = Date.now();
+    if (!force && nowMs - this.lastHeartbeatAtMs < this.heartbeatIntervalMs) {
+      return;
+    }
+    this.lastHeartbeatAtMs = nowMs;
+    try {
+      await this.prisma.workerHeartbeat.upsert({
+        where: { id: this.workerId },
+        create: {
+          id: this.workerId,
+          pollIntervalMs: this.pollIntervalMs,
+          processedCount: this.processedCount,
+          status,
+          lastHeartbeatAt: new Date(nowMs),
+        },
+        update: {
+          pollIntervalMs: this.pollIntervalMs,
+          processedCount: this.processedCount,
+          status,
+          lastHeartbeatAt: new Date(nowMs),
+        },
+      });
+    } catch (err) {
+      this.logger.warn({ err, workerId: this.workerId }, 'Failed to record worker heartbeat');
+    }
   }
 
   private scheduleNextTick(delayMs: number): void {
@@ -103,6 +138,7 @@ export class DeliveryWorker {
   }
 
   public async runOnce(): Promise<WorkerTickResult> {
+    await this.recordHeartbeat('ACTIVE');
     const recovered = await recoverStaleDeliveries(this.prisma, this.leaseTimeoutMs);
     if (recovered > 0) {
       this.logger.warn(
@@ -139,6 +175,7 @@ export class DeliveryWorker {
           const item = queue.shift();
           if (!item) break;
           const outcome = await this.processDelivery(item);
+          this.processedCount += 1;
           if (outcome === 'succeeded') summary.succeeded += 1;
           else if (outcome === 'retried') summary.retried += 1;
           else summary.failed += 1;

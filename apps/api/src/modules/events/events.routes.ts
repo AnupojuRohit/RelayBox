@@ -1,11 +1,28 @@
 import type { FastifyInstance } from 'fastify';
-import { eventIdParamSchema, ingestEventSchema } from './events.schemas.js';
-import { getEventById, ingestEvent, type EventsServiceDeps } from './events.service.js';
+import {
+  eventIdParamSchema,
+  ingestEventSchema,
+  listEventsQuerySchema,
+  replayEventSchema,
+} from './events.schemas.js';
+import {
+  getEventById,
+  ingestEvent,
+  listEvents,
+  replayEvent,
+  type EventsServiceDeps,
+} from './events.service.js';
 
 export async function registerEventRoutes(
   app: FastifyInstance,
   deps: EventsServiceDeps,
 ): Promise<void> {
+  app.get('/events', async (request, reply) => {
+    const query = listEventsQuerySchema.parse(request.query);
+    const result = await listEvents(deps, query);
+    return reply.status(200).send(result);
+  });
+
   app.post('/events', async (request, reply) => {
     const headerKey = request.headers['idempotency-key'];
     const normalizedHeaderKey =
@@ -26,5 +43,12 @@ export async function registerEventRoutes(
     const { id } = eventIdParamSchema.parse(request.params);
     const event = await getEventById(deps, id);
     return reply.status(200).send(event);
+  });
+
+  app.post('/events/:id/replay', async (request, reply) => {
+    const { id } = eventIdParamSchema.parse(request.params);
+    const body = replayEventSchema.parse(request.body ?? {});
+    const result = await replayEvent(deps, id, body);
+    return reply.status(202).send(result);
   });
 }

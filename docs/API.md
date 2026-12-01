@@ -232,6 +232,28 @@ Lists deliveries with pagination and filters:
 
 Retrieves a delivery along with its event, destination metadata (no `secret`), and ordered `attempts` history.
 
+- `POST /destinations/:id/test`: Sends a non-persisted synthetic `relaybox.test` webhook through RelayBox's SSRF and HMAC-SHA256 pipeline and returns `{ destinationId, persisted: false, ok, httpStatus, durationMs, errorCode, errorMessage, responseSnippet }`.
+
+### `GET /events`
+
+Lists events with pagination and filters: `type`, `eventId`, `status` (associated delivery status), `from`, `to`, `limit`, `offset`.
+
+### `POST /events/:id/replay`
+
+Creates new `PENDING` delivery records (`isReplay: true`) for an existing event without modifying original delivery history. Optional body: `{ "destinationIds": ["..."] }`. Returns `202 Accepted`.
+
+### `POST /deliveries/:id/retry`
+
+Manually retries a `FAILED` delivery while preserving its ID and all prior `DeliveryAttempt` rows. Returns `202 Accepted`, or `409 Conflict` if the delivery is `PENDING`, `PROCESSING`, `SUCCEEDED`, or its destination is inactive/deleted.
+
+### `GET /metrics?window=1h|24h|7d`
+
+Returns PostgreSQL-aggregated summary counts, delivery success rate, average HTTP latency, time-bucketed delivery volume, failure error-code breakdown, and recent failures.
+
+### `GET /health/system`
+
+Returns API liveness, PostgreSQL connectivity, and persisted `WorkerHeartbeat` status (`healthy`, `degraded`, `unavailable`).
+
 ---
 
 ## Consumer Webhook Verification

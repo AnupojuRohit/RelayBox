@@ -3,6 +3,7 @@ import { deliveryIdParamSchema, listDeliveriesQuerySchema } from './deliveries.s
 import {
   getDeliveryById,
   listDeliveries,
+  retryDelivery,
   type DeliveriesServiceDeps,
 } from './deliveries.service.js';
 
@@ -20,5 +21,11 @@ export async function registerDeliveryRoutes(
     const { id } = deliveryIdParamSchema.parse(request.params);
     const delivery = await getDeliveryById(deps, id);
     return reply.status(200).send(delivery);
+  });
+
+  app.post('/deliveries/:id/retry', async (request, reply) => {
+    const { id } = deliveryIdParamSchema.parse(request.params);
+    const delivery = await retryDelivery(deps, id);
+    return reply.status(202).send(delivery);
   });
 }

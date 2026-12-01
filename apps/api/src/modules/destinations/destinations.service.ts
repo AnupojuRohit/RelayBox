@@ -1,7 +1,9 @@
-import type { PrismaClient } from '@prisma/client';
+import crypto from 'node:crypto';
+import { DeliveryStatus, type Prisma, type PrismaClient } from '@prisma/client';
 import { generateWebhookSecret } from '../../lib/crypto.js';
 import { NotFoundError } from '../../lib/errors.js';
 import { validateDestinationUrlSyntax, type UrlSecurityOptions } from '../../lib/url-security.js';
+import { sendWebhookHttpRequest } from '../deliveries/http-sender.js';
 import {
   toPublicDestination,
   type CreateDestinationInput,
@@ -45,9 +47,17 @@ export async function listDestinations(
   deps: DestinationsServiceDeps,
   query: ListDestinationsQuery,
 ): Promise<{ items: PublicDestination[]; total: number; limit: number; offset: number }> {
-  const where = {
+  const where: Prisma.DestinationWhereInput = {
     deletedAt: null,
     ...(query.isActive !== undefined ? { isActive: query.isActive } : {}),
+    ...(query.search
+      ? {
+          OR: [
+            { name: { contains: query.search, mode: 'insensitive' } },
+            { url: { contains: query.search, mode: 'insensitive' } },
+          ],
+        }
+      : {}),
   };
 
   const [rows, total] = await Promise.all([
@@ -71,7 +81,7 @@ export async function listDestinations(
 export async function getDestinationById(
   deps: DestinationsServiceDeps,
   id: string,
-): Promise<PublicDestination> {
+) {
   const destination = await deps.prisma.destination.findFirst({
     where: { id, deletedAt: null },
   });
@@ -80,7 +90,88 @@ export async function getDestinationById(
     throw new NotFoundError('Destination', id);
   }
 
-  return toPublicDestination(destination);
+  const [statusGroups, recentDeliveries] = await Promise.all([
+    deps.prisma.delivery.groupBy({
+      by: ['status'],
+      where: { destinationId: id },
+      _count: { _all: true },
+    }),
+    deps.prisma.delivery.findMany({
+      where: { destinationId: id },
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+      include: {
+        event: {
+          select: { id: true, type: true, createdAt: true },
+        },
+      },
+    }),
+  ]);
+
+  const stats = {
+    total: 0,
+    succeeded: 0,
+    failed: 0,
+    pending: 0,
+    processing: 0,
+  };
+
+  for (const row of statusGroups) {
+    stats.total += row._count._all;
+    if (row.status === DeliveryStatus.SUCCEEDED) stats.succeeded = row._count._all;
+    else if (row.status === DeliveryStatus.FAILED) stats.failed = row._count._all;
+    else if (row.status === DeliveryStatus.PENDING) stats.pending = row._count._all;
+    else if (row.status === DeliveryStatus.PROCESSING) stats.processing = row._count._all;
+  }
+
+  return {
+    ...toPublicDestination(destination),
+    stats,
+    recentDeliveries,
+  };
+}
+
+export async function testDestination(
+  deps: DestinationsServiceDeps,
+  id: string,
+  timeoutMs = 10_000,
+) {
+  const destination = await deps.prisma.destination.findFirst({
+    where: { id, deletedAt: null },
+  });
+
+  if (!destination) {
+    throw new NotFoundError('Destination', id);
+  }
+
+  const testId = `test_${crypto.randomBytes(8).toString('hex')}`;
+  const result = await sendWebhookHttpRequest({
+    deliveryId: testId,
+    attemptNumber: 1,
+    eventId: testId,
+    eventType: 'relaybox.test',
+    eventPayload: {
+      test: true,
+      destinationId: destination.id,
+      message: 'RelayBox synthetic destination connectivity test (not persisted)',
+      sentAt: new Date().toISOString(),
+    },
+    destinationUrl: destination.url,
+    destinationSecret: destination.secret,
+    timeoutMs,
+    urlSecurity: deps.urlSecurity,
+  });
+
+  return {
+    destinationId: destination.id,
+    persisted: false,
+    ok: result.ok,
+    httpStatus: result.httpStatus,
+    durationMs: result.durationMs,
+    errorCode: result.errorCode,
+    errorMessage: result.errorMessage,
+    responseSnippet: result.responseSnippet,
+  };
 }
 
 export async function updateDestination(

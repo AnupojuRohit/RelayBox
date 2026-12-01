@@ -1,6 +1,10 @@
-import { Prisma, type PrismaClient } from '@prisma/client';
-import { NotFoundError } from '../../lib/errors.js';
-import type { IngestEventInput } from './events.schemas.js';
+import { DeliveryStatus, Prisma, type PrismaClient } from '@prisma/client';
+import { NotFoundError, ValidationError } from '../../lib/errors.js';
+import type {
+  IngestEventInput,
+  ListEventsQuery,
+  ReplayEventInput,
+} from './events.schemas.js';
 
 export interface EventsServiceDeps {
   prisma: PrismaClient;
@@ -189,4 +193,139 @@ export async function getEventById(deps: EventsServiceDeps, id: string) {
   }
 
   return event;
+}
+
+export async function listEvents(deps: EventsServiceDeps, query: ListEventsQuery) {
+  const where: Prisma.EventWhereInput = {
+    ...(query.eventId ? { id: { contains: query.eventId } } : {}),
+    ...(query.type ? { type: { contains: query.type, mode: 'insensitive' } } : {}),
+    ...(query.from || query.to
+      ? {
+          createdAt: {
+            ...(query.from ? { gte: query.from } : {}),
+            ...(query.to ? { lte: query.to } : {}),
+          },
+        }
+      : {}),
+    ...(query.status
+      ? {
+          deliveries: {
+            some: { status: query.status },
+          },
+        }
+      : {}),
+  };
+
+  const [events, total] = await Promise.all([
+    deps.prisma.event.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: query.limit,
+      skip: query.offset,
+      include: {
+        deliveries: {
+          select: {
+            status: true,
+          },
+        },
+      },
+    }),
+    deps.prisma.event.count({ where }),
+  ]);
+
+  const items = events.map((ev) => {
+    const summary = {
+      total: ev.deliveries.length,
+      succeeded: 0,
+      failed: 0,
+      pending: 0,
+      processing: 0,
+    };
+    for (const d of ev.deliveries) {
+      if (d.status === DeliveryStatus.SUCCEEDED) summary.succeeded += 1;
+      else if (d.status === DeliveryStatus.FAILED) summary.failed += 1;
+      else if (d.status === DeliveryStatus.PENDING) summary.pending += 1;
+      else if (d.status === DeliveryStatus.PROCESSING) summary.processing += 1;
+    }
+    return {
+      id: ev.id,
+      type: ev.type,
+      idempotencyKey: ev.idempotencyKey,
+      createdAt: ev.createdAt,
+      deliverySummary: summary,
+    };
+  });
+
+  return {
+    items,
+    total,
+    limit: query.limit,
+    offset: query.offset,
+  };
+}
+
+export async function replayEvent(
+  deps: EventsServiceDeps,
+  eventId: string,
+  input: ReplayEventInput,
+) {
+  return deps.prisma.$transaction(async (tx) => {
+    const event = await tx.event.findUnique({ where: { id: eventId } });
+    if (!event) {
+      throw new NotFoundError('Event', eventId);
+    }
+
+    const targetDestinations = await tx.destination.findMany({
+      where: {
+        isActive: true,
+        deletedAt: null,
+        ...(input.destinationIds ? { id: { in: input.destinationIds } } : {}),
+      },
+      select: { id: true },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    if (input.destinationIds && targetDestinations.length === 0) {
+      throw new ValidationError(
+        'None of the selected destinations are active and eligible for replay',
+      );
+    }
+
+    if (targetDestinations.length === 0) {
+      return {
+        eventId: event.id,
+        deliveriesCreated: 0,
+        deliveries: [],
+      };
+    }
+
+    const createdDeliveries = await Promise.all(
+      targetDestinations.map((dest) =>
+        tx.delivery.create({
+          data: {
+            eventId: event.id,
+            destinationId: dest.id,
+            status: DeliveryStatus.PENDING,
+            isReplay: true,
+          },
+          select: {
+            id: true,
+            destinationId: true,
+            status: true,
+            attemptCount: true,
+            maxAttempts: true,
+            nextAttemptAt: true,
+            isReplay: true,
+            createdAt: true,
+          },
+        }),
+      ),
+    );
+
+    return {
+      eventId: event.id,
+      deliveriesCreated: createdDeliveries.length,
+      deliveries: createdDeliveries,
+    };
+  });
 }

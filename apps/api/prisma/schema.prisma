@@ -63,6 +63,8 @@ model Delivery {
   lastHttpStatus   Int?           @map("last_http_status")
   lastErrorCode    String?        @map("last_error_code")
   lastErrorMessage String?        @map("last_error_message")
+  isReplay         Boolean        @default(false) @map("is_replay")
+  replayedFromId   String?        @map("replayed_from_id")
   completedAt      DateTime?      @map("completed_at")
   createdAt        DateTime       @default(now()) @map("created_at")
   updatedAt        DateTime       @updatedAt @map("updated_at")
@@ -71,7 +73,7 @@ model Delivery {
   destination Destination       @relation(fields: [destinationId], references: [id], onDelete: Restrict)
   attempts    DeliveryAttempt[]
 
-  @@unique([eventId, destinationId])
+  @@index([eventId, destinationId])
   @@index([status, nextAttemptAt])
   @@index([status, lockedAt])
   @@index([destinationId, createdAt])
@@ -96,4 +98,16 @@ model DeliveryAttempt {
   @@unique([deliveryId, attemptNumber])
   @@index([deliveryId, startedAt])
   @@map("delivery_attempts")
+}
+
+model WorkerHeartbeat {
+  id              String   @id
+  startedAt       DateTime @default(now()) @map("started_at")
+  lastHeartbeatAt DateTime @default(now()) @map("last_heartbeat_at")
+  pollIntervalMs  Int      @map("poll_interval_ms")
+  processedCount  Int      @default(0) @map("processed_count")
+  status          String   @default("ACTIVE")
+
+  @@index([lastHeartbeatAt])
+  @@map("worker_heartbeats")
 }

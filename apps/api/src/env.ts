@@ -49,6 +49,8 @@ const envSchema = z.object({
     .enum(['true', 'false'])
     .default('false')
     .transform((v) => v === 'true'),
+  CORS_ORIGIN: z.string().default('http://localhost:3001,http://127.0.0.1:3001'),
+  WORKER_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(1000).max(60000).default(10000),
 });
 
 export type Env = z.infer<typeof envSchema>;

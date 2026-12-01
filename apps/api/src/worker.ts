@@ -11,6 +11,7 @@ async function startWorker(): Promise<void> {
     leaseTimeoutMs: env.WORKER_LEASE_TIMEOUT_MS,
     httpTimeoutMs: env.DELIVERY_HTTP_TIMEOUT_MS,
     baseRetryDelayMs: env.DELIVERY_BASE_RETRY_DELAY_MS,
+    heartbeatIntervalMs: env.WORKER_HEARTBEAT_INTERVAL_MS,
     urlSecurity: {
       allowPrivateNetworks: env.ALLOW_PRIVATE_DESTINATIONS,
     },
