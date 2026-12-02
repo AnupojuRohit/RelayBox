@@ -24,7 +24,36 @@ Send `Authorization: Bearer rb_live_<public-id>_<secret>` over HTTPS outside loc
 | `keys:read` | `GET /api-keys` |
 | `keys:write` | Create and revoke API keys |
 
-Missing/invalid credentials return 401; valid keys missing the route scope return 403. Only `/health` and `/health/db` are intentionally unauthenticated. Browser CORS policy does not authenticate callers. RelayBox has no inbound API rate limiter; delivery-level destination rate limits are separate.
+## Route matrix
+
+The route list below is checked against Fastify registration. API documentation routes (/docs, /openapi.yaml, and /docs-assets/:asset) are also public. Domain operations require the scope shown.
+
+| Method and path | Auth/scope | Request | Success response | Important errors |
+|---|---|---|---|---|
+| GET /health | Public | None | 200 liveness status | — |
+| GET /health/db | Public | None | 200 connected; 503 disconnected | 503 |
+| POST /api-keys/bootstrap | No key; non-production opt-in and empty key table | name, scopes | 201 metadata and one-time secret | 400 validation; 404 when route not registered; 409 if initialized |
+| POST /api-keys | keys:write | name, scopes | 201 metadata and one-time secret | 400, 401, 403 |
+| GET /api-keys | keys:read | None | 200 metadata only | 401, 403 |
+| DELETE /api-keys/:id | keys:write | None | 200 revoked status | 401, 403, 404 |
+| POST /events | events:write | type, object payload, optional body/header idempotency key | 202 new event; 200 duplicate with existing deliveries | 400 validation; 401, 403, 500 |
+| GET /events | events:read | type/status/time/pagination filters | 200 paginated items and delivery summaries | 400, 401, 403 |
+| GET /events/:id | events:read | Event ID | 200 event and associated deliveries | 401, 403, 404 |
+| POST /events/:id/replay | events:write | Optional destinationIds | 202 new delivery rows | 400 ineligible targets; 401, 403, 404 |
+| POST /destinations | destinations:write | name, URL, optional rate/circuit settings | 201 public destination plus one-time signing secret | 400 validation/SSRF; 401, 403 |
+| GET /destinations | destinations:read | Active/search/pagination filters | 200 paginated public destinations | 400, 401, 403 |
+| GET /destinations/:id | destinations:read | Destination ID | 200 public details, health, and circuit state | 401, 403, 404 |
+| PATCH /destinations/:id | destinations:write | Any supported destination fields | 200 public destination | 400 validation/SSRF; 401, 403, 404 |
+| DELETE /destinations/:id | destinations:write | Destination ID | 200 soft-delete result | 401, 403, 404 |
+| POST /destinations/:id/test | destinations:write | Destination ID | 200 synthetic result; no records persisted | 401, 403, 404 |
+| POST /destinations/:id/circuit/reset | destinations:write | Destination ID | 200 reset public destination | 401, 403, 404 |
+| GET /deliveries | deliveries:read | Status/event/destination/type/error/date/pagination filters | 200 paginated deliveries | 400, 401, 403 |
+| GET /deliveries/:id | deliveries:read | Delivery ID | 200 detail and ordered attempts | 401, 403, 404 |
+| POST /deliveries/:id/retry | deliveries:write | Delivery ID | 202 eligible FAILED delivery requeued | 401, 403, 404, 409 |
+| GET /metrics | operations:read | window: 1h, 24h, or 7d | 200 aggregate metrics | 400, 401, 403 |
+| GET /health/system | operations:read | None | 200 API/database/worker status | 401, 403 |
+
+Missing or invalid credentials return 401; valid keys missing the route scope return 403. Browser CORS policy does not authenticate callers. RelayBox has no inbound API rate limiter; destination-level rate limits are separate.
 
 Interactive reference: [`http://localhost:3000/docs`](http://localhost:3000/docs). The underlying contract is [`openapi.yaml`](openapi.yaml). New events return 202 when persisted and queued, not when a consumer has received them. Duplicate idempotency keys return 200 with the original event and do not enqueue again. Exponential backoff applies to retryable transport, 408, 429 and 5xx failures; destination-level rate limiting postpones work without adding an HTTP attempt. Replay creates new delivery records.
 

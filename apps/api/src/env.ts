@@ -68,11 +68,24 @@ export function parseEnv(raw: NodeJS.ProcessEnv = process.env): Env {
   if (result.data.NODE_ENV === 'production' && !result.data.API_KEY_PEPPER) {
     throw new Error('Invalid environment configuration:\n  - API_KEY_PEPPER: required in production');
   }
-  if (result.data.NODE_ENV === 'production' && result.data.DEV_BOOTSTRAP_API_KEY) {
-    throw new Error('Invalid environment configuration:\n  - DEV_BOOTSTRAP_API_KEY: must be false in production');
-  }
+  if (
+  result.data.NODE_ENV === 'production' &&
+  result.data.ALLOW_PRIVATE_DESTINATIONS
+) {
+  throw new Error(
+    'Invalid environment configuration:\n  - ALLOW_PRIVATE_DESTINATIONS: must be false in production',
+  );
+}
   if (result.data.NODE_ENV === 'production' && !raw.API_KEY_PEPPER) {
     throw new Error('Invalid environment configuration:\n  - API_KEY_PEPPER: required in production');
+  }
+  if (
+  result.data.NODE_ENV === 'production' &&
+  result.data.DEV_BOOTSTRAP_API_KEY
+  ) {
+  throw new Error(
+    'Invalid environment configuration:\n  - DEV_BOOTSTRAP_API_KEY: must be false in production',
+  );
   }
   return result.data;
 }

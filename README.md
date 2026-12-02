@@ -2,6 +2,25 @@
 
 RelayBox is a developer-facing webhook delivery platform built as a clean, reliable **modular monolith** backed by **PostgreSQL 16**, **Prisma 6**, **Fastify**, and **TypeScript**.
 
+RelayBox accepts application events, durably records delivery work, and sends signed webhooks to registered HTTP endpoints. It keeps ingestion separate from slow network calls, tracks each attempt, and retries selected failures.
+
+Webhook delivery is difficult because a receiver may be slow or unavailable, requests may be duplicated, and a worker can stop between sending a request and recording its outcome. RelayBox demonstrates durable state, concurrency control, idempotency, retry scheduling, destination health controls, and operational tooling in one repository.
+
+It is a single-workspace modular monolith with separately running API and worker processes. PostgreSQL is the durable source of truth. It is not a multi-tenant hosted service or a claim of production readiness.
+
+```mermaid
+flowchart LR
+  Client[Calling application] -->|Scoped bearer key and event| API[Fastify API]
+  Dashboard[Next.js dashboard] -->|CORS and API key| API
+  API -->|Validate and authorize| Routes[Domain routes]
+  Routes -->|One transaction| DB[(PostgreSQL)]
+  Worker[Delivery worker] -->|Poll, recover, claim with SKIP LOCKED| DB
+  Worker -->|Validate URL, sign, send HTTP POST| Target[Webhook endpoint]
+  Target -->|HTTP outcome| Worker
+  Worker -->|Delivery and attempt updates| DB
+  Receiver[Local receiver] -. demo endpoint .-> Worker
+```
+
 ## Capabilities
 
 - **Destination Management API & UI**: Register, list, inspect, update, test synthetically (`POST /destinations/:id/test`), and soft-delete webhook endpoints without losing historical delivery records.
@@ -13,6 +32,105 @@ RelayBox is a developer-facing webhook delivery platform built as a clean, relia
 - **SSRF Protection**: Rejects unsafe schemes, localhost/loopback, private/CGNAT/link-local IPv4 & IPv6 ranges, and pins the resolved IP address at connection time to mitigate DNS rebinding.
 - **Phase 5 Hardening**: Typed startup configuration, structured Fastify and worker logging, request correlation IDs, database readiness waiting, a lockfile-based GitHub Actions pipeline, and expanded verification coverage.
 - **Phase 6 Delivery Controls**: Destination-specific PostgreSQL-backed per-minute rate limits, bounded worker concurrency, lease recovery, fair interleaving across destinations, and real heartbeat capacity metrics.
+
+## Delivery lifecycle
+
+```mermaid
+flowchart TD
+  A[Event request] --> B{Idempotency key exists?}
+  B -->|yes| C[Return stored event and deliveries]
+  B -->|no| D[Transaction stores event and pending deliveries]
+  D --> E[Return 202 Accepted]
+  D --> F[Worker poll and stale lease recovery]
+  F --> G[Claim due rows with SKIP LOCKED]
+  G --> H{Circuit and rate limit allow attempt?}
+  H -->|no| I[Defer delivery until eligible]
+  I --> F
+  H -->|yes| J[Validate, sign, and send HTTP POST]
+  J --> K{Response}
+  K -->|2xx| L[Record attempt and mark SUCCEEDED]
+  K -->|Retryable and attempts remain| M[Record attempt and schedule backoff]
+  M --> F
+  K -->|Permanent or exhausted| N[Record attempt and mark FAILED]
+```
+
+### Data model
+
+```mermaid
+erDiagram
+  EVENT ||--o{ DELIVERY : schedules
+  DESTINATION ||--o{ DELIVERY : receives
+  DELIVERY ||--o{ DELIVERY_ATTEMPT : records
+  EVENT {
+    string id PK
+    string type
+    json payload
+    string idempotency_key UK
+  }
+  DESTINATION {
+    string id PK
+    string url
+    string secret
+    boolean is_active
+    enum circuit_state
+  }
+  DELIVERY {
+    string id PK
+    string event_id FK
+    string destination_id FK
+    enum status
+    int attempt_count
+    datetime next_attempt_at
+    datetime locked_at
+  }
+  DELIVERY_ATTEMPT {
+    string id PK
+    string delivery_id FK
+    int attempt_number
+    int http_status
+  }
+  API_KEY {
+    string id PK
+    string prefix UK
+    string secret_hash
+    string[] scopes
+  }
+  WORKER_HEARTBEAT {
+    string id PK
+    string status
+    datetime last_heartbeat_at
+  }
+```
+
+Events have many deliveries; each delivery belongs to one event and destination and can have many attempts. Event idempotency keys are unique when supplied. Delivery-attempt numbers are unique per delivery. Destinations are soft-deleted so delivery history remains. The schema also contains SystemCheck, which is not used in the current request flow. See [Architecture](docs/ARCHITECTURE.md) for indexes and implementation details.
+
+## Engineering decisions
+
+- **Transactional ingestion:** event insertion and delivery creation share one database transaction. A failed transaction cannot leave a partially fanned-out event.
+- **Idempotency:** a PostgreSQL unique constraint is the concurrency-safe guard. Reusing a key with different payload returns the original stored event; clients should use a new key for a new logical event.
+- **PostgreSQL work queue:** workers use row locking and SKIP LOCKED to avoid claiming the same row. Polling keeps infrastructure small but uses database capacity and adds polling latency.
+- **Lease recovery:** claimed rows record worker and lock time. A later poll recovers expired PROCESSING rows after a crash. A crash after HTTP success but before recording the outcome can cause a duplicate send, so delivery is at-least-once.
+- **Retry policy:** HTTP 408/429/5xx and transport failures retry with exponential delay capped at one hour. Other 4xx, 3xx, SSRF rejection, and inactive destinations are permanent failures. No jitter is currently applied.
+- **Destination controls:** per-minute rate reservations defer work without an HTTP attempt. CLOSED, OPEN, and HALF_OPEN circuit states are stored per destination; only selected remote failures count toward opening.
+- **Authentication and signing:** API bearer keys are scoped; API key secrets are stored as peppered HMAC digests. Outbound webhook HMAC signs the timestamp plus the raw body. The local receiver uses constant-time digest comparison.
+- **SSRF protection:** DNS answers are checked and the selected IP is pinned to the socket. Redirects are not followed. Private destinations default off and production rejects the local override.
+
+## Verified technology stack
+
+Versions are from package-lock.json or CI configuration. The workflow uses Node.js 22; package.json does not declare an engines minimum. The current local audit runtime is Node.js 24.22.3.
+
+| Technology | Verified version/source | Purpose | Engineering reason |
+|---|---|---|---|
+| Node.js | CI baseline 22 | Runtime for API, worker, receiver, and tools | One runtime across server-side workspaces. |
+| TypeScript | 5.9.3 locked | API, worker, receiver, web, SDK | Shared types across domain and integration code. |
+| Fastify | 5.12.8 locked | API and local receiver | HTTP routing and request lifecycle. |
+| PostgreSQL | 16 Alpine image | Durable state and worker coordination | Transactions, constraints, row locks, atomic claims. |
+| Prisma | 6.19.3 locked | Schema, migrations, typed data access | Keeps relational data shape close to application code. |
+| Next.js | 15.5.29 locked | Dashboard | App Router for the operational UI. |
+| React | 19.3.1 locked | Dashboard components | Interactive event and delivery views. |
+| Docker Compose | Audited with 5.8.1 | Local PostgreSQL | Reproducible local infrastructure and readiness check. |
+
+PostgreSQL is used as both the durable store and coordination mechanism. API and worker are separate processes in one modular monolith. There is no external queue service or scheduler.
 
 ## Project Structure
 
@@ -49,24 +167,37 @@ Relaybox/
 └── README.md
 ```
 
+The workspaces also include apps/receiver for local webhook testing and packages/sdk for a TypeScript client. The examples and docs directories provide integration samples and engineering references.
+
 ## Quickstart
 
 ### 1. Prerequisites
 
-- Node.js 22+
-- Docker Desktop
+- Node.js 22, matching the version configured in CI. No package engine minimum is declared.
+- npm with lockfile v3 support.
+- Docker Desktop running with Docker Compose.
+- Git.
 
 ### 2. Install Dependencies & Configure Environment
 
-```bash
-npm install
-cp .env.example .env
+```powershell
+npm ci
+Copy-Item .env.example .env
 ```
+
+Before starting, edit .env for local development:
+
+- Keep POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, POSTGRES_PORT, and DATABASE_URL consistent. Sample settings are local-only.
+- Set HOST to 127.0.0.1 for a single-machine API.
+- Set API_KEY_PEPPER to a stable private value of at least 32 characters before creating keys. Changing it invalidates existing keys.
+- Set ALLOW_PRIVATE_DESTINATIONS=true only for the local receiver demo while NODE_ENV=development. Production validation rejects this setting.
+- Enable DEV_BOOTSTRAP_API_KEY only for first-key creation on a fresh database; the route is non-production and only works while no keys exist.
 
 ### 3. Start PostgreSQL & Apply Migrations
 
 ```bash
 npm run db:up
+npm run prisma:generate
 npm run prisma:migrate:deploy
 ```
 
@@ -115,8 +246,11 @@ npm test
 For a fresh local database, create an isolated test database once before the first test run (tests refuse to use the development database):
 
 ```powershell
-docker exec relaybox-postgres createdb -U relaybox relaybox_test
-$env:DATABASE_URL = "postgresql://relaybox:relaybox@127.0.0.1:5432/relaybox_test?schema=public"
+$dbUser = Read-Host 'PostgreSQL role name'
+$testDatabaseName = 'relaybox_test'
+docker exec relaybox-postgres createdb -U $dbUser $testDatabaseName
+$secureTestUrl = Read-Host 'Dedicated test database URL' -AsSecureString
+$env:DATABASE_URL = [System.Net.NetworkCredential]::new('', $secureTestUrl).Password
 npm run prisma:migrate:deploy
 Remove-Item Env:DATABASE_URL
 npm test
@@ -130,19 +264,132 @@ Stop the API and worker processes with `Ctrl+C`, then stop PostgreSQL:
 npm run db:down
 ```
 
+## Environment variable reference
+
+| Variable | Purpose | Required/default | Example placeholder | Sensitive |
+|---|---|---|---|---|
+| POSTGRES_USER | Compose database user | Compose requires it | <YOUR_DB_USER> | Yes |
+| POSTGRES_PASSWORD | Compose database password | Compose requires it | <YOUR_DATABASE_PASSWORD> | Yes |
+| POSTGRES_DB | Database initialized by Compose | Compose requires it | <YOUR_DATABASE_NAME> | No |
+| POSTGRES_PORT | Host port mapped to PostgreSQL 5432 | Compose requires it | <YOUR_DB_PORT> | No |
+| DATABASE_URL | Prisma/API PostgreSQL connection string | Required by API; no default | postgresql://<USER>:<PASSWORD>@localhost:<PORT>/<DATABASE>?schema=public | Yes |
+| PORT | API listen port | Optional; default 3000 | <API_PORT> | No |
+| HOST | API bind address | Optional; schema default 0.0.0.0, use 127.0.0.1 locally | 127.0.0.1 | No |
+| NODE_ENV | Runtime mode | Optional; default development | development | No |
+| LOG_LEVEL | API log verbosity | Optional; default info | info | No |
+| API_KEY_PEPPER | HMAC key for API-key digest storage | Required in production; no production default | <PRIVATE_32_PLUS_CHARACTER_SECRET> | Yes |
+| DEV_BOOTSTRAP_API_KEY | Opt-in initial key route outside production | Code default false; table template may opt in; key table must be empty | true for local onboarding only | No |
+| ALLOW_PRIVATE_DESTINATIONS | Local/private webhook target override | Default false; production rejects true | true only for local development | Security-sensitive |
+| CORS_ORIGIN | Comma-separated allowed browser origins | Defaults to localhost and 127.0.0.1 on port 3001 | http://localhost:3001,http://127.0.0.1:3001 | No |
+| WORKER_POLL_INTERVAL_MS | Delay between worker polls | Optional; default 2000 ms | <MILLISECONDS> | No |
+| WORKER_BATCH_SIZE | Maximum rows claimed per poll | Optional; default 10 | <COUNT> | No |
+| WORKER_CONCURRENCY | Maximum active delivery attempts per worker | Optional; default 5 | <COUNT> | No |
+| WORKER_LEASE_TIMEOUT_MS | Lease expiration and stale claim recovery interval | Optional; default 30000 ms | <MILLISECONDS> | No |
+| DELIVERY_HTTP_TIMEOUT_MS | Outbound destination request timeout | Optional; default 10000 ms | <MILLISECONDS> | No |
+| DELIVERY_MAX_ATTEMPTS | Parsed but unused by delivery creation | Optional; each new Delivery defaults to 5 in the database | <COUNT> | No |
+| DELIVERY_BASE_RETRY_DELAY_MS | Base exponential retry delay | Optional; default 1000 ms | <MILLISECONDS> | No |
+| WORKER_HEARTBEAT_INTERVAL_MS | Worker heartbeat write interval | Optional; default 10000 ms | <MILLISECONDS> | No |
+| RECEIVER_PORT | Local receiver port | Optional; default 4000 | <RECEIVER_PORT> | No |
+| RECEIVER_HOST | Local receiver bind address | Optional; default 127.0.0.1 | 127.0.0.1 | No |
+| RECEIVER_LOG_LEVEL | Receiver log verbosity | Optional; default info | info | No |
+| NEXT_PUBLIC_API_URL | Browser-visible API base URL | Optional; default http://localhost:3000 | http://localhost:<API_PORT> | No |
+| NEXT_PUBLIC_RECEIVER_URL | Browser-visible receiver URL | Optional; default http://localhost:4000 | http://localhost:<RECEIVER_PORT> | No |
+| TEST_DATABASE_URL | Explicit isolated test database override | Optional; otherwise derived from DATABASE_URL with _test suffix | Local test-only PostgreSQL URL | Yes |
+| RELAYBOX_API_KEY | API key used by load-test/SDK examples | Needed only for those processes | <LOCAL_SCOPED_API_KEY> | Yes |
+
+API and database variables are read from root .env. Receiver settings are process environment values and are not loaded from root .env. Frontend overrides belong in apps/web/.env.local. Never put credentials or backend secrets in NEXT_PUBLIC variables. Receiver signing secret and response simulation are stored in ignored local data. Circuit/rate thresholds are configured per destination, not through environment variables. See [the redacted environment audit](docs/ENVIRONMENT_PREFLIGHT.md).
+
+## Dashboard workflow
+
+| Page | What it is for |
+|---|---|
+| Overview | Delivery counts, success rate, latency, volume, failures, and recent activity. |
+| Events | Search events, inspect payload/delivery state, and replay to active destinations. |
+| Destinations | Create, update, soft-delete, test, and configure per-destination controls. |
+| Deliveries | Filter statuses/errors, inspect attempts, and retry eligible failures. |
+| System Health | API/database readiness and worker heartbeat/capacity. |
+| Developer & API Keys | Connect dashboard, create/revoke scoped keys, and open API docs. The key is memory-only and clears on refresh. |
+| Local Receiver | Inspect received requests/signature state and simulate response outcomes. Management routes are unauthenticated; keep it local. |
+
+Local URLs: dashboard http://localhost:3001, API http://localhost:3000, receiver http://localhost:4000, Swagger UI http://localhost:3000/docs, OpenAPI YAML http://localhost:3000/openapi.yaml.
+
+## API routes and authorization
+
+Routes have no /api prefix. Full schemas and examples are in [docs/API.md](docs/API.md) and [docs/openapi.yaml](docs/openapi.yaml).
+
+| Method/path | Scope | Purpose |
+|---|---|---|
+| GET /health, GET /health/db | Public | API liveness and PostgreSQL readiness |
+| POST /api-keys/bootstrap | Local opt-in; no key | First key only outside production and while key table is empty |
+| POST /api-keys, DELETE /api-keys/:id | keys:write | Create and revoke keys |
+| GET /api-keys | keys:read | List key metadata |
+| POST /events, POST /events/:id/replay | events:write | Ingest or replay events |
+| GET /events, GET /events/:id | events:read | Search and inspect events |
+| POST/GET/PATCH/DELETE /destinations and test/reset actions | destinations:write for mutations; destinations:read for reads | Manage and probe destinations |
+| GET /deliveries, GET /deliveries/:id | deliveries:read | Inspect delivery and attempts |
+| POST /deliveries/:id/retry | deliveries:write | Retry eligible FAILED delivery |
+| GET /metrics, GET /health/system | operations:read | Metrics and system health |
+
+Invalid/missing bearer keys return 401. A valid key without the required scope returns 403. CORS is browser policy, not authentication. RelayBox has no inbound API rate limiter.
+
+## End-to-end demo
+
+1. Start PostgreSQL, migrate, and run API, worker, receiver, and web terminals above.
+2. On a fresh local database, enable DEV_BOOTSTRAP_API_KEY and use the Developer page to create the first key. It is shown once. Include events:write and any read/destination scopes needed.
+3. Create a destination with the local receiver URL. Copy its one-time whsec signing secret into the receiver UI.
+4. Securely prompt for a key and submit a sample event:
+
+```powershell
+$secureKey = Read-Host 'RelayBox API key' -AsSecureString
+$apiKey = [System.Net.NetworkCredential]::new('', $secureKey).Password
+$headers = @{ Authorization = "Bearer $apiKey"; 'Idempotency-Key' = 'portfolio-order-1001' }
+$body = @{ type = 'order.created'; payload = @{ orderId = 'ord_demo_1001'; amountCents = 4900 } } | ConvertTo-Json -Depth 8
+$result = Invoke-RestMethod -Method Post -Uri 'http://localhost:3000/events' -Headers $headers -ContentType 'application/json' -Body $body
+$result | Select-Object deduplicated, deliveriesCreated, event
+```
+
+5. Inspect event and delivery status, then confirm Signature Valid in the receiver.
+6. Set receiver mode to HTTP 500, send a different event with a new idempotency key, then restore HTTP 200 before attempts exhaust. Inspect retry history and eventual delivery; exact timing depends on configuration.
+7. Resubmit the first event with its same idempotency key. The API returns the stored event and creates no new deliveries.
+
+See [docs/DEMO.md](docs/DEMO.md) for the full walkthrough.
+
+## Limitations
+
+- Single workspace without tenant/user identity; worker uses polling.
+- At-least-once delivery in crash windows; consumers should deduplicate.
+- No inbound API rate limit, per-key quotas, automatic key expiry/rotation, or TLS termination.
+- Destination signing secrets are stored in PostgreSQL without application-level encryption.
+- Receiver management routes are unauthenticated; local JSON can contain request data.
+- No production-scale, penetration, chaos, or deployment validation is claimed.
+- DELIVERY_MAX_ATTEMPTS is parsed but unused; new delivery rows default to five attempts.
+
+## Engineering Decisions & Interview Discussion
+
+Discuss PostgreSQL-backed scheduling, separating ingestion from network work, unique constraints for idempotency, row locks/leases for workers, at-least-once semantics, retry and circuit behavior, HMAC verification, DNS validation/pinning for SSRF mitigation, and database failure handling. See [docs/INTERVIEW_GUIDE.md](docs/INTERVIEW_GUIDE.md) for implementation-specific answers.
+
+## Screenshots, contributing, and license
+
+No screenshots are included. Capture real dashboard, event, delivery, receiver-signature, and destination views as described in [docs/screenshots/README.md](docs/screenshots/README.md).
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the verification workflow. No LICENSE file exists; choose one before inviting external contributions or reuse.
+
+
 ## Documentation
 
-- [Developer Integration Guide](docs/DEMO.md)
+- [Architecture and engineering decisions](docs/ARCHITECTURE.md)
+- [API reference](docs/API.md) and [OpenAPI contract](docs/openapi.yaml)
+- [Security notes](docs/SECURITY.md)
+- [Integration demo](docs/DEMO.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md)
-- [OpenAPI Contract](docs/openapi.yaml)
+- [Interview guide](docs/INTERVIEW_GUIDE.md)
+- [Environment preflight](docs/ENVIRONMENT_PREFLIGHT.md)
+- [Performance report](docs/PERFORMANCE.md)
+- [Release readiness](docs/RELEASE_READINESS.md)
+- [Circuit breaker design](docs/CIRCUIT_BREAKER.md)
 - [TypeScript SDK](packages/sdk/README.md)
-- [Security Notes](docs/SECURITY.md)
-- [Release Readiness Matrix](docs/RELEASE_READINESS.md)
-- [Local Interactive API Reference](http://localhost:3000/docs) (available after the API starts)
+- [Screenshots to capture](docs/screenshots/README.md)
+- [Contributing](CONTRIBUTING.md)
+- [Interactive API reference](http://localhost:3000/docs), available when the API is running
 
-- [API Reference](docs/API.md)
-- [Architecture & Engineering Decisions](docs/ARCHITECTURE.md)
-- [End-to-End Local Demo Guide](docs/DEMO.md)
-- [Phases 1–6 Engineering Audit](docs/AUDIT.md)
-- [Local Performance & Load-Testing Report](docs/PERFORMANCE.md)
-- [Destination Circuit Breaker Design](docs/CIRCUIT_BREAKER.md)
+No screenshots or LICENSE file are included. Choose a license before inviting external contributions or reuse.

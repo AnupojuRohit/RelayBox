@@ -1,5 +1,43 @@
 # RelayBox Architecture & Engineering Decisions
 
+## System and delivery sequence
+
+```mermaid
+flowchart LR
+  App[Calling application] -->|Scoped bearer key| API[Fastify API]
+  Web[Next.js dashboard] -->|CORS and bearer key| API
+  API --> Auth[API key and scope check]
+  Auth --> Domain[Domain routes and services]
+  Domain -->|Event and deliveries transaction| DB[(PostgreSQL)]
+  Worker[Separate delivery worker] -->|Poll and claim due work| DB
+  Worker -->|Validate, sign, send HTTP POST| Target[Destination endpoint]
+  Target -->|HTTP response| Worker
+  Worker -->|Delivery and attempt result| DB
+  Receiver[Local receiver] -. local demo target .-> Worker
+```
+
+```mermaid
+sequenceDiagram
+  participant Client as Application
+  participant API as API
+  participant DB as PostgreSQL
+  participant Worker
+  participant Target as Destination
+  Client->>API: POST /events with idempotency key
+  API->>DB: Transaction: event and PENDING deliveries
+  DB-->>API: Commit
+  API-->>Client: 202 Accepted
+  loop Worker polling
+    Worker->>DB: Recover stale leases and claim due rows
+    DB-->>Worker: Claimed rows
+    Worker->>Target: Signed webhook HTTP POST
+    Target-->>Worker: HTTP response or transport failure
+    Worker->>DB: Save attempt and update delivery state
+  end
+```
+
+The API acknowledges durable persistence, while the worker owns network delivery. A crash after a remote endpoint accepts a request but before the result transaction commits can cause a repeated send after lease recovery; delivery is at-least-once, not exactly-once.
+
 ## 1. Modular Monolith & Process Separation
 
 RelayBox is structured as a single TypeScript codebase (`apps/api`) with two independent runtime entrypoints:

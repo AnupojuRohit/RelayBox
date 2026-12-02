@@ -1,7 +1,7 @@
 import { buildReceiverApp } from './app.js';
 
 const portRaw = process.env.RECEIVER_PORT ?? '4000';
-const host = process.env.RECEIVER_HOST ?? '0.0.0.0';
+const host = process.env.RECEIVER_HOST ?? '127.0.0.1';
 const port = Number(portRaw);
 
 if (!/^\d+$/.test(portRaw) || !Number.isInteger(port) || port < 1 || port > 65535) {

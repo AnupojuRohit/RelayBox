@@ -6,7 +6,7 @@ RelayBox is a single-workspace local-first MVP. It protects API operations using
 
 ## API credentials
 
-Keys are 256-bit random values with a public lookup prefix. RelayBox stores only an HMAC-SHA256 digest keyed by `API_KEY_PEPPER`; production requires a configured pepper of at least 32 characters and rejects development bootstrap. A key secret appears only in its create response. List responses select metadata fields and never return the hash. Revocation is persisted in PostgreSQL and checked on every request. Scopes are enforced per route; health liveness and database readiness are the only unauthenticated API routes. Request logging serializes method, URL and request ID, not headers.
+Keys are 256-bit random values with a public lookup prefix. RelayBox stores only an HMAC-SHA256 digest keyed by `API_KEY_PEPPER`; production requires a configured pepper of at least 32 characters and rejects development bootstrap. A key secret appears only in its create response. List responses select metadata fields and never return the hash. Revocation is persisted in PostgreSQL and checked on every request. Scopes are enforced per business route. Health, OpenAPI, and interactive documentation routes are public. Request logging serializes method, URL and request ID, not headers.
 
 The bootstrap endpoint requires `DEV_BOOTSTRAP_API_KEY=true`, is not registered in production, and succeeds only when the credential table is empty. Use it only on a trusted local interface. The `.env.example` pepper is a placeholder; replace it before production. Keep keys and peppers in an application secret store and never put them in source control or command output.
 
@@ -19,3 +19,7 @@ Webhook signatures use `X-RelayBox-Signature: t=<unix-seconds>,v1=<hex>` over HM
 ## Limitations
 
 The MVP has no inbound API rate limiter, key expiry/rotation automation, per-key usage quotas, multi-tenant isolation, TLS termination, or formal penetration-test results. The development bootstrap and dashboard are intended for trusted local use. CORS restricts browser origins but is not authentication and does not prevent non-browser clients from calling the API.
+
+Production environment validation also rejects `ALLOW_PRIVATE_DESTINATIONS=true`. Keep the override disabled in production; enabling it weakens the worker's destination boundary. API_KEY_PEPPER must be configured before production keys are issued, and changing it invalidates existing API keys.
+
+Destination signing secrets are stored in PostgreSQL so workers can sign requests; application-level encryption at rest is not implemented. Treat database access and backups as sensitive. The local receiver management UI/API is unauthenticated and stores recent request headers and payloads in local JSON files; bind it to loopback and use synthetic data.
