@@ -7,6 +7,7 @@ import {
   Activity,
   ExternalLink,
   LayoutDashboard,
+  KeyRound,
   Menu,
   Radio,
   Send,
@@ -23,6 +24,7 @@ const NAV_ITEMS = [
   { href: '/destinations', label: 'Destinations', icon: Webhook },
   { href: '/deliveries', label: 'Deliveries', icon: Activity },
   { href: '/system', label: 'System Health', icon: Server },
+  { href: '/developer', label: 'Developer & API keys', icon: KeyRound },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {

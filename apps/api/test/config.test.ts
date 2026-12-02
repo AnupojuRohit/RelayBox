@@ -25,4 +25,9 @@ describe('Environment configuration', () => {
     expect(env.WORKER_CONCURRENCY).toBe(5);
     expect(env.ALLOW_PRIVATE_DESTINATIONS).toBe(false);
   });
+
+  it('requires a production pepper and rejects production bootstrap', () => {
+    expect(() => parseEnv({ DATABASE_URL: 'postgresql://relaybox:relaybox@localhost:5432/relaybox', NODE_ENV: 'production' })).toThrow(/API_KEY_PEPPER/);
+    expect(() => parseEnv({ DATABASE_URL: 'postgresql://relaybox:relaybox@localhost:5432/relaybox', NODE_ENV: 'production', API_KEY_PEPPER: 'x'.repeat(32), DEV_BOOTSTRAP_API_KEY: 'true' })).toThrow(/DEV_BOOTSTRAP_API_KEY/);
+  });
 });

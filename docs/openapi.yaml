@@ -1,0 +1,153 @@
+openapi: 3.1.0
+info:
+  title: RelayBox API
+  version: 0.1.0
+  description: Single-workspace event ingestion and webhook delivery API.
+servers:
+  - url: http://localhost:3000
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      security: []
+      summary: API liveness
+      responses:
+        '200': { description: API is running }
+  /health/db:
+    get:
+      security: []
+      summary: Database readiness
+      responses:
+        '200': { description: Database reachable }
+        '503': { description: Database unavailable }
+  /events:
+    post:
+      summary: Submit event
+      description: Requires events:write. Idempotency-Key duplicates return 200; new events return 202.
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          schema: { type: string, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, payload]
+              properties:
+                type: { type: string, maxLength: 128 }
+                payload: { type: object }
+                idempotencyKey: { type: string, maxLength: 255 }
+      responses:
+        '202': { description: Persisted and queued for delivery }
+        '200': { description: Previously accepted idempotent event }
+        '400': { description: Invalid input }
+        '401': { description: Missing or invalid API key }
+        '403': { description: Missing events:write scope }
+    get:
+      summary: List events
+      description: Requires events:read. Supports type, eventId, status, from, to, limit (1–100), offset.
+      responses: { '200': { description: Paginated events } }
+  /events/{id}:
+    get:
+      summary: Inspect event
+      description: Requires events:read.
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses: { '200': { description: Event and delivery summary }, '404': { description: Not found } }
+  /destinations:
+    get:
+      summary: List destinations
+      description: Requires destinations:read.
+      responses: { '200': { description: Paginated destinations without signing secrets } }
+    post:
+      summary: Create destination
+      description: Requires destinations:write. Signing secret is returned once.
+      responses: { '201': { description: Created destination and one-time webhook signing secret } }
+  /deliveries:
+    get:
+      summary: List deliveries
+      description: Requires deliveries:read. Supports status, eventId, destinationId, eventType, errorCode, retryable, from, to, limit, offset.
+      responses: { '200': { description: Paginated deliveries } }
+  /deliveries/{id}:
+    get:
+      summary: Inspect delivery attempts
+      description: Requires deliveries:read.
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses: { '200': { description: Delivery and attempt history } }
+  /metrics:
+    get:
+      summary: Operational metrics
+      description: Requires operations:read. Window is 1h, 24h, or 7d.
+      responses: { '200': { description: Dashboard metrics } }
+  /health/system:
+    get:
+      summary: System health
+      description: Requires operations:read.
+      responses: { '200': { description: API, database and worker status } }
+  /api-keys:
+    get:
+      summary: List API key metadata
+      description: Requires keys:read. Secret hashes and secret values are never returned.
+      responses: { '200': { description: Credential metadata } }
+    post:
+      summary: Create API key
+      description: Requires keys:write. Secret is returned only in this response.
+      responses: { '201': { description: New credential with one-time secret } }
+  /api-keys/bootstrap:
+    post:
+      security: []
+      summary: Create first local development key
+      description: Registered only outside production when DEV_BOOTSTRAP_API_KEY=true; available only while no keys exist. Never enabled in production.
+      responses: { '201': { description: One-time key secret }, '404': { description: Disabled or not registered }, '409': { description: Bootstrap already consumed } }
+  /api-keys/{id}:
+    delete:
+      summary: Revoke API key
+      description: Requires keys:write. Revocation takes effect on subsequent requests.
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses: { '200': { description: Revoked }, '404': { description: No active key found } }
+  /destinations/{id}:
+    parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+    get:
+      summary: Get destination
+      description: Requires destinations:read. Secret is never returned.
+      responses: { '200': { description: Destination metadata }, '404': { description: Not found } }
+    patch:
+      summary: Update destination
+      description: Requires destinations:write. Supports URL, name, active state and rate/circuit settings.
+      responses: { '200': { description: Updated destination }, '400': { description: Validation or SSRF rejection } }
+    delete:
+      summary: Soft delete destination
+      description: Requires destinations:write. Preserves delivery history.
+      responses: { '200': { description: Soft deleted destination } }
+  /destinations/{id}/test:
+    post:
+      summary: Send synthetic destination test
+      description: Requires destinations:write. Does not persist an event or delivery.
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses: { '200': { description: Test request outcome } }
+  /destinations/{id}/circuit/reset:
+    post:
+      summary: Reset destination circuit
+      description: Requires destinations:write.
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses: { '200': { description: Circuit reset } }
+  /events/{id}/replay:
+    post:
+      summary: Replay event
+      description: Requires events:write. Creates new delivery records for active destinations.
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses: { '202': { description: Replay deliveries queued } }
+  /deliveries/{id}/retry:
+    post:
+      summary: Retry failed delivery
+      description: Requires deliveries:write. Only FAILED deliveries with active destinations can be retried.
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses: { '202': { description: Delivery queued for manual retry }, '409': { description: Not eligible for retry } }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: RelayBox API key

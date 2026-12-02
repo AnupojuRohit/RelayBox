@@ -1,5 +1,7 @@
 # RelayBox — Phases 1–6 Engineering Audit
 
+> Historical phase 1–6 source audit. For current runtime evidence, authentication, load measurements and limitations, see [Release Readiness](RELEASE_READINESS.md). Status entries below predate final live PostgreSQL checks and should not be treated as the current release verdict.
+
 **Audit Date:** 2026-12-02  
 **Scope:** Phases 1–6 (Modular Monolith API, PostgreSQL 16, Delivery Worker, Local Receiver, Next.js Dashboard, Hardening & Rate Limiting)
 

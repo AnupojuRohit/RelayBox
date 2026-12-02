@@ -1,10 +1,32 @@
 # RelayBox API Reference
 
+> Authentication is required except `GET /health` and `GET /health/db`. See [OpenAPI](openapi.yaml) and [developer integration guide](DEMO.md). Requests use `Authorization: Bearer <api-key>`. CORS is browser policy only and is not authentication. RelayBox currently does not implement inbound API rate limiting.
+
 Base URL (local default): `http://localhost:3000`
 
 All request and response bodies use `application/json`.
 
 All mutating and read API responses include an `x-relaybox-request-id` response header. Send this header on follow-up requests to help correlate API and receiver logs.
+
+## API key authentication and scopes
+
+Send `Authorization: Bearer rb_live_<public-id>_<secret>` over HTTPS outside local development. Keys are shown only in their create response; RelayBox stores an HMAC-SHA256 digest using `API_KEY_PEPPER`. `GET /api-keys` returns public metadata only. Revocation is immediate for subsequent requests. The explicitly enabled, non-production `POST /api-keys/bootstrap` endpoint is available only while no keys exist.
+
+| Scope | Allowed operations |
+|---|---|
+| `events:write` | `POST /events`, `POST /events/:id/replay` |
+| `events:read` | `GET /events`, `GET /events/:id` |
+| `destinations:read` | `GET /destinations`, `GET /destinations/:id` |
+| `destinations:write` | Create/update/soft delete, test destination, reset circuit |
+| `deliveries:read` | `GET /deliveries`, `GET /deliveries/:id` |
+| `deliveries:write` | `POST /deliveries/:id/retry` |
+| `operations:read` | `GET /metrics`, `GET /health/system` |
+| `keys:read` | `GET /api-keys` |
+| `keys:write` | Create and revoke API keys |
+
+Missing/invalid credentials return 401; valid keys missing the route scope return 403. Only `/health` and `/health/db` are intentionally unauthenticated. Browser CORS policy does not authenticate callers. RelayBox has no inbound API rate limiter; delivery-level destination rate limits are separate.
+
+Interactive reference: [`http://localhost:3000/docs`](http://localhost:3000/docs). The underlying contract is [`openapi.yaml`](openapi.yaml). New events return 202 when persisted and queued, not when a consumer has received them. Duplicate idempotency keys return 200 with the original event and do not enqueue again. Exponential backoff applies to retryable transport, 408, 429 and 5xx failures; destination-level rate limiting postpones work without adding an HTTP attempt. Replay creates new delivery records.
 
 ## Error Format
 

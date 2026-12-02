@@ -8,7 +8,7 @@ describe('Events Ingestion API', () => {
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    app = await buildApp({ logger: false });
+    app = await buildApp({ testAuthBypass: true, logger: false });
   });
 
   beforeEach(async () => {

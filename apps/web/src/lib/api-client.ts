@@ -55,6 +55,7 @@ async function requestJson<T>(
       ...init,
       signal: controller.signal,
       headers: {
+        ...(apiKeyInMemory ? { Authorization: `Bearer ${apiKeyInMemory}` } : {}),
         ...(init.body ? { 'Content-Type': 'application/json' } : {}),
         ...(init.headers ?? {}),
       },
@@ -109,6 +110,15 @@ function toQueryString(params: Record<string, string | number | boolean | undefi
 }
 
 export const apiClient = {
+  createApiKey(input: { name: string; scopes: string[] }, bootstrap = false) {
+    return requestJson<{ id: string; name: string; prefix: string; scopes: string[]; createdAt: string; secret: string }>(bootstrap ? '/api-keys/bootstrap' : '/api-keys', { method: 'POST', body: JSON.stringify(input) });
+  },
+  listApiKeys() {
+    return requestJson<{ items: Array<{ id: string; name: string; prefix: string; scopes: string[]; createdAt: string; lastUsedAt: string | null; revokedAt: string | null }> }>('/api-keys');
+  },
+  revokeApiKey(id: string) {
+    return requestJson<{ id: string; revoked: true }>(`/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
   getMetrics(window: MetricsWindow = '24h') {
     return requestJson<DashboardMetrics>(`/metrics${toQueryString({ window })}`);
   },
@@ -244,3 +254,7 @@ export const apiClient = {
     );
   },
 };
+
+let apiKeyInMemory: string | null = null;
+export function setApiKeyInMemory(apiKey: string | null): void { apiKeyInMemory = apiKey; }
+export function getApiKeyInMemory(): string | null { return apiKeyInMemory; }

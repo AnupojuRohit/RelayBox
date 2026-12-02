@@ -14,6 +14,20 @@ model SystemCheck {
   @@map("system_checks")
 }
 
+model ApiKey {
+  id         String    @id @default(cuid())
+  name       String
+  prefix     String    @unique
+  secretHash String    @map("secret_hash")
+  scopes     String[]
+  createdAt  DateTime  @default(now()) @map("created_at")
+  lastUsedAt DateTime? @map("last_used_at")
+  revokedAt  DateTime? @map("revoked_at")
+
+  @@index([revokedAt, createdAt])
+  @@map("api_keys")
+}
+
 enum DeliveryStatus {
   PENDING
   PROCESSING

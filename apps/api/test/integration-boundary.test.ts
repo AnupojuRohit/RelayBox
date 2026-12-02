@@ -14,6 +14,10 @@ const TEST_DB_URL =
   process.env.TEST_DATABASE_URL ||
   'postgresql://relaybox:relaybox@127.0.0.1:5432/relaybox_test?schema=public';
 
+if (!new URL(TEST_DB_URL).pathname.split('/')[1]?.endsWith('_test')) {
+  throw new Error('Integration tests require a database name ending in _test');
+}
+
 describe('Full Boundary Integration Tests (API + Worker + PostgreSQL + Receiver)', () => {
   let testPrisma: PrismaClient;
   let apiApp: FastifyInstance;
@@ -23,7 +27,7 @@ describe('Full Boundary Integration Tests (API + Worker + PostgreSQL + Receiver)
 
   beforeAll(async () => {
     testPrisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
-    apiApp = await buildApp({
+    apiApp = await buildApp({ testAuthBypass: true,
       prisma: testPrisma,
       logger: false,
       urlSecurity: { allowPrivateNetworks: true },

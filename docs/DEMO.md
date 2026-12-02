@@ -1,5 +1,19 @@
 # RelayBox End-to-End Local Demonstration Guide
 
+## Developer API onboarding
+
+Set `DEV_BOOTSTRAP_API_KEY=true` in `.env` for a local-only first-key route. After applying migrations and starting the API, call:
+
+```sh
+curl -X POST http://localhost:3000/api-keys/bootstrap \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Local developer","scopes":["events:write","events:read","destinations:read","deliveries:read","operations:read","keys:read","keys:write","destinations:write","deliveries:write"]}'
+```
+
+Copy the returned `secret` immediately; it is never returned again. Set `RELAYBOX_API_KEY` in the calling application. This endpoint works only outside production, only when explicitly enabled, and only while no API key exists. Production requires `API_KEY_PEPPER` (32+ characters) and rejects the bootstrap flag. Then use the [TypeScript SDK](../packages/sdk/README.md), [`examples/send-event.sh`](../examples/send-event.sh), or [`examples/node-send-event.mjs`](../examples/node-send-event.mjs).
+
+A new event returns 202 to mean persisted and queued, not delivered. Inspect event and delivery records using read-scoped credentials. Retries use exponential backoff for retryable failures; replay makes new delivery records. Verify receiver HMAC against raw request bytes as shown in `examples/receiver-verify.mjs`. Revoke keys with `DELETE /api-keys/{id}` using `keys:write`.
+
 This guide walks through a complete local demonstration of RelayBox (API, Worker, PostgreSQL, Next.js Dashboard, and Local Webhook Receiver), including HMAC-SHA256 signature verification, failure simulation, automatic exponential backoff retries, manual retry, and event replay.
 
 ## 1. Prerequisites & Configuration
@@ -34,7 +48,7 @@ npm run web:dev
 
 ## 3. Happy Path + Signature Verification
 
-1. Open the RelayBox Dashboard at `http://localhost:3001`.
+1. Open the RelayBox Dashboard at `http://localhost:3001` and go to **Developer & API keys**. Use **Create first local key** on a fresh database (`DEV_BOOTSTRAP_API_KEY=true`), then connect the dashboard with the returned key. The key is kept in memory and is cleared on refresh.
 2. Navigate to **Destinations** -> **Add Destination**.
 3. Click **Use Local Receiver URL** (`http://127.0.0.1:4000/webhook`), then **Create Destination**.
 4. Copy the one-time `whsec_...` signing secret shown in the green banner.

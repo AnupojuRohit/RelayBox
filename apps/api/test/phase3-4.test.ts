@@ -26,7 +26,7 @@ describe('Phase 3 & Phase 4 APIs (Metrics, Test, Manual Retry, Replay, Heartbeat
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    app = await buildApp({
+    app = await buildApp({ testAuthBypass: true,
       logger: false,
       urlSecurity: { allowPrivateNetworks: true },
     });

@@ -4,7 +4,8 @@
   "private": true,
   "description": "RelayBox — Developer-facing webhook delivery platform",
   "workspaces": [
-    "apps/*"
+    "apps/*",
+    "packages/*"
   ],
   "scripts": {
     "dev": "npm --workspace=@relaybox/api run dev",
@@ -17,13 +18,15 @@
     "receiver:build": "npm --workspace=@relaybox/receiver run build",
     "receiver:typecheck": "npm --workspace=@relaybox/receiver run typecheck",
     "receiver:test": "npm --workspace=@relaybox/receiver run test",
-    "build": "npm --workspace=@relaybox/api run build",
-    "typecheck": "npm --workspace=@relaybox/api run typecheck",
-    "test": "npm --workspace=@relaybox/api run test",
-    "load-test": "npm --workspace=@relaybox/api run load-test",
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm --workspace=@relaybox/api run test && npm --workspace=@relaybox/receiver run test",
+    "load-test": "npm --workspace=@relaybox/api run load-test --",
     "prisma:generate": "npm --workspace=@relaybox/api run prisma:generate",
     "prisma:migrate": "npm --workspace=@relaybox/api run prisma:migrate",
     "prisma:migrate:deploy": "npm --workspace=@relaybox/api run prisma:migrate:deploy",
+    "sdk:build": "npm --workspace=@relaybox/sdk run build",
+    "sdk:typecheck": "npm --workspace=@relaybox/sdk run typecheck",
     "db:up": "docker compose up -d postgres",
     "db:down": "docker compose down"
   }

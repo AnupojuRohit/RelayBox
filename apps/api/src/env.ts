@@ -50,6 +50,8 @@ const envSchema = z.object({
     .default('false')
     .transform((v) => v === 'true'),
   CORS_ORIGIN: z.string().default('http://localhost:3001,http://127.0.0.1:3001'),
+  API_KEY_PEPPER: z.string().min(32).optional(),
+  DEV_BOOTSTRAP_API_KEY: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   WORKER_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(1000).max(60000).default(10000),
 });
 
@@ -62,6 +64,15 @@ export function parseEnv(raw: NodeJS.ProcessEnv = process.env): Env {
       .map((issue) => `  - ${issue.path.join('.') || 'env'}: ${issue.message}`)
       .join('\n');
     throw new Error(`Invalid environment configuration:\n${issues}`);
+  }
+  if (result.data.NODE_ENV === 'production' && !result.data.API_KEY_PEPPER) {
+    throw new Error('Invalid environment configuration:\n  - API_KEY_PEPPER: required in production');
+  }
+  if (result.data.NODE_ENV === 'production' && result.data.DEV_BOOTSTRAP_API_KEY) {
+    throw new Error('Invalid environment configuration:\n  - DEV_BOOTSTRAP_API_KEY: must be false in production');
+  }
+  if (result.data.NODE_ENV === 'production' && !raw.API_KEY_PEPPER) {
+    throw new Error('Invalid environment configuration:\n  - API_KEY_PEPPER: required in production');
   }
   return result.data;
 }

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import type { AuthContext } from '../auth/auth.js';
 import {
   eventIdParamSchema,
   ingestEventSchema,
@@ -16,14 +17,15 @@ import {
 export async function registerEventRoutes(
   app: FastifyInstance,
   deps: EventsServiceDeps,
+  auth: AuthContext,
 ): Promise<void> {
-  app.get('/events', async (request, reply) => {
+  app.get('/events', { preHandler: auth.requireScope('events:read') }, async (request, reply) => {
     const query = listEventsQuerySchema.parse(request.query);
     const result = await listEvents(deps, query);
     return reply.status(200).send(result);
   });
 
-  app.post('/events', async (request, reply) => {
+  app.post('/events', { preHandler: auth.requireScope('events:write') }, async (request, reply) => {
     const headerKey = request.headers['idempotency-key'];
     const normalizedHeaderKey =
       typeof headerKey === 'string' && headerKey.trim().length > 0 ? headerKey.trim() : undefined;
@@ -39,13 +41,13 @@ export async function registerEventRoutes(
     return reply.status(result.deduplicated ? 200 : 202).send(result);
   });
 
-  app.get('/events/:id', async (request, reply) => {
+  app.get('/events/:id', { preHandler: auth.requireScope('events:read') }, async (request, reply) => {
     const { id } = eventIdParamSchema.parse(request.params);
     const event = await getEventById(deps, id);
     return reply.status(200).send(event);
   });
 
-  app.post('/events/:id/replay', async (request, reply) => {
+  app.post('/events/:id/replay', { preHandler: auth.requireScope('events:write') }, async (request, reply) => {
     const { id } = eventIdParamSchema.parse(request.params);
     const body = replayEventSchema.parse(request.body ?? {});
     const result = await replayEvent(deps, id, body);

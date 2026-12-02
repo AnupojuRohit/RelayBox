@@ -63,3 +63,17 @@ Before both destination registration (syntax check) and HTTP delivery (DNS resol
 
 - **Failure Isolation**: Each destination tracks `CLOSED`, `OPEN`, and `HALF_OPEN` state in PostgreSQL (`destinations` table). Remote transport/5xx/408 failures increment `circuit_consecutive_failures` until `circuit_failure_threshold` opens the circuit for `circuit_open_duration_ms`.
 - **Pre-claim Skipping & Probe Reservation**: `claimPendingDeliveries` skips `OPEN` destinations until `circuit_open_until <= NOW()`, avoiding wasted worker capacity and fake `DeliveryAttempt` rows. `reserveCircuitBreakerSlot` uses `FOR UPDATE` row locking to cap concurrent `HALF_OPEN` probes and recover expired probe reservations after `leaseTimeoutMs`. See [CIRCUIT_BREAKER.md](CIRCUIT_BREAKER.md).
+
+## 8. Phase 8 — Credentials and developer integration
+
+`ApiKey` rows store a public prefix, a peppered HMAC-SHA256 hash, scopes, created/last-used/revoked timestamps. The raw random key is returned only on create. Fastify route prehandlers validate the bearer token with `timingSafeEqual`, atomically update last-used time only while the key remains active, then enforce the route scope. `GET /health` and `GET /health/db` are public; system health, metrics, events, destinations, deliveries and key management require scopes. See [SECURITY.md](SECURITY.md).
+
+```mermaid
+flowchart LR
+  Client[Developer app] -->|Bearer API key| Auth[Fastify scope prehandler]
+  Auth -->|prefix lookup + HMAC compare| PG[(PostgreSQL ApiKey)]
+  Auth -->|authorized scope| Route[Module route]
+  Route --> Domain[Prisma domain service]
+```
+
+Key management has one explicit first-key bootstrap for trusted non-production use. Production requires `API_KEY_PEPPER` and does not register bootstrap. The dashboard stores its operator key only in module memory; refreshing clears it. Interactive OpenAPI UI and YAML are served locally by Fastify, using `swagger-ui-dist` assets.

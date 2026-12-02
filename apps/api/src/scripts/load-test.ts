@@ -19,7 +19,10 @@ interface LoadTestConfig {
   workerConcurrency: number;
   rateLimit: number;
   durationMs: number;
+  apiKey: string;
 }
+
+let loadTestApiKey = '';
 
 function parseArgs(argv: string[]): LoadTestConfig {
   const getArg = (flag: string, fallback: string): string => {
@@ -37,6 +40,7 @@ function parseArgs(argv: string[]): LoadTestConfig {
     workerConcurrency: Number(getArg('--worker-concurrency', '5')),
     rateLimit: Number(getArg('--rate-limit', '6')),
     durationMs: Number(getArg('--duration-ms', '30000')),
+    apiKey: getArg('--api-key', process.env.RELAYBOX_API_KEY ?? ''),
   };
 }
 
@@ -68,6 +72,7 @@ async function apiJson<T>(url: string, init: RequestInit = {}): Promise<T> {
     ...init,
     headers: {
       ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(url.includes('/api/config') ? {} : { Authorization: `Bearer ${loadTestApiKey}` }),
       ...(init.headers ?? {}),
     },
   });
@@ -146,6 +151,7 @@ async function runScenario(scenario: ScenarioName, cfg: LoadTestConfig) {
         name: `lt-${scenario}-${i}`,
         url: `${cfg.receiverUrl}/webhook`,
         rateLimitRequestsPerMinute: scenario === 'rate-limit' ? cfg.rateLimit : null,
+        circuitFailureThreshold: 100,
       }),
     });
     createdDestIds.push(dest.id);
@@ -153,6 +159,7 @@ async function runScenario(scenario: ScenarioName, cfg: LoadTestConfig) {
 
   const worker = new DeliveryWorker({
     prisma,
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
     workerId: `lt-worker-${scenario}`,
     pollIntervalMs: 100,
     batchSize: 20,
@@ -163,13 +170,11 @@ async function runScenario(scenario: ScenarioName, cfg: LoadTestConfig) {
     urlSecurity: { allowPrivateNetworks: true },
   });
 
-  let maxObservedConcurrency = 0;
-  const sampler = setInterval(async () => {
-    const active = await prisma.delivery.count({ where: { status: 'PROCESSING' } });
-    if (active > maxObservedConcurrency) maxObservedConcurrency = active;
-  }, 25);
+  const maxObservedConcurrency = () => worker.maxActiveCountValue;
 
   let submissionResult;
+  const submissionStartedAt = Date.now();
+  let ingestionDurationMs = 0;
   try {
     if (scenario === 'noisy') {
       // Flood first destination by temporarily disabling second, then enabling second
@@ -211,6 +216,17 @@ async function runScenario(scenario: ScenarioName, cfg: LoadTestConfig) {
       );
     }
 
+    ingestionDurationMs = Date.now() - submissionStartedAt;
+
+    if (scenario === 'interruption') {
+      const { claimPendingDeliveries } = await import('../modules/deliveries/delivery-claimer.js');
+      await claimPendingDeliveries(prisma, `crashed-${Date.now()}`, 20, 1000);
+      await prisma.delivery.updateMany({
+        where: { eventId: { in: submissionResult.eventIds }, status: 'PROCESSING' },
+        data: { lockedAt: new Date(Date.now() - 1100) },
+      });
+    }
+
     worker.start();
 
     if (scenario === 'mixed') {
@@ -228,14 +244,6 @@ async function runScenario(scenario: ScenarioName, cfg: LoadTestConfig) {
       });
     }
 
-    if (scenario === 'interruption') {
-      await new Promise((r) => setTimeout(r, 200));
-      await worker.stop();
-      // Simulate expired lease on any remaining PENDING/PROCESSING rows and restart
-      await new Promise((r) => setTimeout(r, 1100));
-      worker.start();
-    }
-
     const deadline = Date.now() + cfg.durationMs;
     while (Date.now() < deadline) {
       const remaining = await prisma.delivery.count({
@@ -248,7 +256,6 @@ async function runScenario(scenario: ScenarioName, cfg: LoadTestConfig) {
       await new Promise((r) => setTimeout(r, 150));
     }
   } finally {
-    clearInterval(sampler);
     await worker.stop();
     for (const id of createdDestIds) {
       await apiJson(`${cfg.apiUrl}/destinations/${id}`, { method: 'DELETE' }).catch(() => {});
@@ -259,6 +266,7 @@ async function runScenario(scenario: ScenarioName, cfg: LoadTestConfig) {
     where: { eventId: { in: submissionResult.eventIds } },
     include: { attempts: true },
   });
+  ingestionDurationMs = Math.max(1, ingestionDurationMs);
 
   const totalTimeMs = Date.now() - startedAt;
   const successful = deliveries.filter((d) => d.status === 'SUCCEEDED');
@@ -286,15 +294,16 @@ async function runScenario(scenario: ScenarioName, cfg: LoadTestConfig) {
     failedDeliveries: failed.length,
     retryAttempts,
     rateLimitDelays,
+    incompleteDeliveries: deliveries.filter((d) => d.status === 'PENDING' || d.status === 'PROCESSING').length,
     ingestionLatencyMs: summarizeLatencies(submissionResult.ingestionLatenciesMs),
     deliveryLatencyMs: summarizeLatencies(deliveryLatenciesMs),
     eventIngestionThroughputPerSec: Number(
-      ((submissionResult.accepted / Math.max(1, totalTimeMs)) * 1000).toFixed(2),
+      ((submissionResult.accepted / Math.max(1, ingestionDurationMs)) * 1000).toFixed(2),
     ),
     deliveryThroughputPerSec: Number(
       (((successful.length + failed.length) / Math.max(1, totalTimeMs)) * 1000).toFixed(2),
     ),
-    maxObservedWorkerConcurrency: maxObservedConcurrency,
+    maxObservedWorkerConcurrency: maxObservedConcurrency(),
     perDestinationDeliveryCounts: perDestinationCounts,
     totalExecutionTimeMs: totalTimeMs,
   };
@@ -302,6 +311,8 @@ async function runScenario(scenario: ScenarioName, cfg: LoadTestConfig) {
 
 async function main() {
   const cfg = parseArgs(process.argv.slice(2));
+  if (!cfg.apiKey) throw new Error('Set RELAYBOX_API_KEY or pass --api-key with events:write and destinations:write scopes');
+  loadTestApiKey = cfg.apiKey;
   await waitForDatabase(prisma, 10_000, 500);
 
   const scenarios: ScenarioName[] =
@@ -315,7 +326,8 @@ async function main() {
     results.push(res);
   }
 
-  console.log(JSON.stringify({ config: cfg, results }, null, 2));
+  const { apiKey: _apiKey, ...safeConfig } = cfg;
+  console.log(JSON.stringify({ config: safeConfig, results }, null, 2));
   await prisma.$disconnect();
 }
 

@@ -45,7 +45,7 @@ describe('Delivery Engine & Worker Reliability', () => {
   let app: FastifyInstance;
 
   beforeAll(async () => {
-    app = await buildApp({
+    app = await buildApp({ testAuthBypass: true,
       logger: false,
       urlSecurity: { allowPrivateNetworks: true },
     });

@@ -1,71 +1,43 @@
-# RelayBox — Local Performance & Load-Testing Report
+﻿# RelayBox Local Performance Report
 
-**Report Date:** 2026-12-02  
-**Tool:** `apps/api/src/scripts/load-test.ts` (`npm run load-test`)
+**Measured:** 2026-12-02 (final isolated-worker run; results are regression evidence, not production capacity claims)
 
----
+## Environment
 
-## 1. Environment & Hardware
+- Windows 11, 13th Gen Intel Core i5-13420H, 15.65 GB RAM
+- Node v24.22.3, npm 11.2.0 (the project targets Node 22; this run used Node 24)
+- Docker 29.10.1, Docker Compose 5.8.1, PostgreSQL 16 Alpine, `max_connections=100`
+- API and receiver on localhost; test destinations explicitly permitted private addresses
+- One harness-owned worker (the separately launched worker was stopped for the final measurement), concurrency 3, batch 20, 100 ms poll, 1 s HTTP timeout, 1 s lease, 100 ms base retry; receiver delay 250 ms in B
+- 12 events per scenario except D (20 noisy + 3 small); 3 destinations except C (1); submit concurrency 3; C uses 6 requests/minute; 70 s scenario deadline
+- API key created for test scopes and excluded from output. A previously used walkthrough destination was soft-deleted. Only the harness worker ran during this measurement.
 
-- **Operating System:** Microsoft Windows 11 Home Single Language `10.0.26300`
-- **CPU:** 13th Gen Intel(R) Core(TM) i5-13420H (8 cores / 12 logical processors)
-- **Memory:** 15.65 GB RAM
-- **Node.js:** v24.22.3 / npm 11.2.0
-- **Docker Configuration:** Docker 29.10.1 / Docker Compose v5.8.1 (`postgres:16-alpine` service in `docker-compose.yml`, port `5432`, volume `relaybox_pgdata`)
-- **PostgreSQL Configuration:** Default `postgres:16-alpine` container settings (`max_connections = 100`)
-- **Worker Configuration (Default):** `WORKER_POLL_INTERVAL_MS=2000`, `WORKER_BATCH_SIZE=10`, `WORKER_CONCURRENCY=5`, `WORKER_LEASE_TIMEOUT_MS=30000`, `DELIVERY_HTTP_TIMEOUT_MS=10000`
+## Results
 
----
+Latencies are milliseconds. Ingestion is the individual event submission time. Delivery latency is creation to terminal status (including retry and rate-limit waits). p95 is nearest-rank and emitted only for 10+ valid samples. No scenario had incomplete deliveries.
 
-## 2. Test Parameters (Load-Test Harness Defaults)
+| Scenario | Accepted / deliveries | Succeeded / failed | Extra retry attempts | Rate-limit deferrals | Ingestion median / p95 | Delivery median / p95 | Peak worker concurrency | Wall time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| A Normal | 12 / 36 | 36 / 0 | 1 | 0 | 111 / 273 | 953 / 1,454 | 3 | 2.741 s |
+| B Slow receiver (250 ms) | 12 / 36 | 36 / 0 | 1 | 0 | 83 / 166 | 2,359 / 4,674 | 3 | 5.864 s |
+| C Destination rate limit (6/min) | 12 / 12 | 12 / 0 | 0 | 6 | 71 / 190 | 609 / 60,581 | 3 | 61.066 s |
+| D Noisy destination (23 vs 3) | 23 / 26 | 26 / 0 | 0 | 0 | 67 / 109 | 903 / 1,095 | 3 | 1.976 s |
+| E Mixed 200/500/503/429/400 | 12 / 36 | 30 / 6 | 23 | 0 | 74 / 205 | 1,687 / 2,013 | 3 | 2.843 s |
+| F Orphaned claims / lease recovery | 12 / 36 | 36 / 0 | 0 | 0 | 63 / 68 | 858 / 1,388 | 3 | 1.839 s |
 
-- `--events`: `30`
-- `--destinations`: `3`
-- `--concurrency`: `5` concurrent event submissions
-- `--worker-concurrency`: `5`
-- `--rate-limit`: `6` requests/minute (Scenario C)
-- `--duration-ms`: `30000`
+All six accepted every submitted event. D delivered 23 records to the noisy destination and 3 to the smaller destination. F deliberately claimed rows under a crashed-worker ID, aged their leases, then started the worker; all 36 deliveries completed. C deferred six deliveries and resumed them after the one-minute destination window.
 
----
+## Reproduction
 
-## 3. Scenario Descriptions & Measured Results
-
-> **Execution Blocker:** During this session, `com.docker.service` was `Stopped` and Docker Desktop could not be started from a non-elevated shell (`open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified`). Because PostgreSQL 16 runs inside Docker Compose, live database-backed load scenarios could not be executed and are marked **`NOT MEASURED`** below. No measurements have been fabricated.
-
-| Scenario | Description | Status | Measured Results |
-|---|---|---|---|
-| **A. Normal workload** | Submit 30 events across 3 destinations; measure ingestion vs. delivery latency & throughput | **NOT MEASURED** | Blocked: Docker Desktop / PostgreSQL container not running |
-| **B. Slow destination** | Receiver configured with `delay` (250ms); observe bounded worker concurrency & latency | **NOT MEASURED** | Blocked: Docker Desktop / PostgreSQL container not running |
-| **C. Rate-limited destination** | Destination configured with `rateLimitRequestsPerMinute = 6`; verify outgoing rate & `rateLimitDelayCount` | **NOT MEASURED** | Blocked: Docker Desktop / PostgreSQL container not running |
-| **D. Noisy destination** | 20+ events queued for Destination 0, 3 events for Destination 1; verify fair scheduling progress | **NOT MEASURED** | Blocked: Docker Desktop / PostgreSQL container not running |
-| **E. Mixed failures** | Cycle receiver through `200`, `500`, `503`, `429`, `400`, `200`; measure retries & failure counts | **NOT MEASURED** | Blocked: Docker Desktop / PostgreSQL container not running |
-| **F. Worker interruption** | Stop worker mid-batch, wait past `leaseTimeoutMs`, restart worker; observe lease recovery | **NOT MEASURED** | Blocked: Docker Desktop / PostgreSQL container not running |
-
----
-
-## 4. Architectural Bottlenecks & Limitations
-
-1. **PostgreSQL Polling Interval:** Workers poll every `WORKER_POLL_INTERVAL_MS` (default `2000ms`), introducing up to 2s idle pickup latency when queues are empty (unlike `LISTEN/NOTIFY` push wakeup).
-2. **Per-Destination `FOR UPDATE` Rate-Limit Lock:** `reserveDestinationRateLimit` locks the `destinations` row per delivery attempt, serializing concurrent workers targeting the *same* destination (intentional for exactness, but caps single-destination throughput).
-3. **Local Receiver Persistence:** `apps/receiver` writes `requests.json` synchronously on each webhook (`fs.writeFileSync` + `fs.renameSync`), which is suitable for local demos/tests but not high-throughput benchmarking.
-4. **Local Laptop Scope:** Measurements from a single Windows laptop running Docker, API, Worker, and Receiver on loopback are strictly for local regression comparison and must not be extrapolated to production scale.
-
----
-
-## 5. Reproduction Commands
-
-Once Docker Desktop is running:
+Start PostgreSQL, apply migrations, start API and receiver, and set a local test key with `events:write` and `destinations:write` scopes in the environment. For loopback delivery set `ALLOW_PRIVATE_DESTINATIONS=true` only on the local API/worker. Then run:
 
 ```powershell
-# 1. Start PostgreSQL and apply migrations
-npm run db:up
-npm run prisma:migrate:deploy
-
-# 2. Start API (Terminal 1) and Local Receiver (Terminal 2)
-$env:ALLOW_PRIVATE_DESTINATIONS="true"
-npm run dev
-npm run receiver:dev
-
-# 3. Run all 6 load-test scenarios (Terminal 3)
-npm run load-test -- --scenario all --events 30 --destinations 3 --concurrency 5 --worker-concurrency 5
+$env:RELAYBOX_API_KEY = '<local scoped key>'
+npm run load-test -- --scenario all --events 12 --destinations 3 --concurrency 3 --worker-concurrency 3 --duration-ms 70000
 ```
+
+The harness prints a JSON report and omits the API key. It starts its own worker; do not run a second worker during the measurement if interpreting its concurrency figure.
+
+## Interpretation and limitations
+
+These are single-machine loopback measurements with a local file-backed receiver, one run, small samples, and a warm database. They are useful for checking delivery state, backoff, fairness, deferral and lease recovery. They do not establish production throughput, tail latency, multi-host behavior, or performance under sustained load. PostgreSQL row locks serialize exact per-destination rate-limit reservations. Worker polling adds pickup delay. Scenario E depends on receiver mode timing, so its success/failure split can vary between runs; the logged result above is the observed run.

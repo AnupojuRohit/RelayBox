@@ -11,6 +11,9 @@ export interface BuildAppOptions {
   prisma?: PrismaClient;
   logger?: boolean;
   urlSecurity?: UrlSecurityOptions;
+  apiKeyPepper?: string;
+  testAuthBypass?: boolean;
+  allowDevelopmentBootstrap?: boolean;
 }
 
 export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyInstance> {
@@ -60,6 +63,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await registerRoutes(app, {
     prisma: db,
     urlSecurity,
+    apiKeyPepper: options.apiKeyPepper ?? env.API_KEY_PEPPER ?? 'relaybox-local-development-pepper-change-before-production',
+    testAuthBypass: options.testAuthBypass === true && env.NODE_ENV === 'test',
+    allowDevelopmentBootstrap: env.NODE_ENV !== 'production' && (options.allowDevelopmentBootstrap ?? env.DEV_BOOTSTRAP_API_KEY),
   });
 
   return app;

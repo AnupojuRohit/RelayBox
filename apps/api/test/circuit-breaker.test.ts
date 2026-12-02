@@ -23,7 +23,7 @@ describe('Phase 7 — Destination Circuit Breaker Integration Tests', () => {
 
   beforeAll(async () => {
     testPrisma = new PrismaClient({ datasources: { db: { url: TEST_DB_URL } } });
-    apiApp = await buildApp({
+    apiApp = await buildApp({ testAuthBypass: true,
       prisma: testPrisma,
       logger: false,
       urlSecurity: { allowPrivateNetworks: true },

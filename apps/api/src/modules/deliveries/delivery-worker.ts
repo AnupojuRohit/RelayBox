@@ -64,10 +64,19 @@ export class DeliveryWorker {
   private processedCount = 0;
   private lastHeartbeatAtMs = 0;
   private activeCount = 0;
+  private maxActiveCount = 0;
   private failedCount = 0;
 
   public get workerIdValue(): string {
     return this.workerId;
+  }
+
+  public get activeCountValue(): number {
+    return this.activeCount;
+  }
+
+  public get maxActiveCountValue(): number {
+    return this.maxActiveCount;
   }
 
   constructor(options: DeliveryWorkerOptions) {
@@ -200,6 +209,7 @@ export class DeliveryWorker {
           const item = queue.shift();
           if (!item) break;
           this.activeCount += 1;
+          this.maxActiveCount = Math.max(this.maxActiveCount, this.activeCount);
           await this.recordHeartbeat('ACTIVE');
           let outcome: 'succeeded' | 'retried' | 'failed' | 'rate_limited' | 'circuit_delayed';
           try {
