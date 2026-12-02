@@ -20,7 +20,25 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         ? false
         : {
             level: env.LOG_LEVEL,
+            base: { service: 'relaybox-api' },
+            serializers: {
+              req(request) {
+                return {
+                  method: request.method,
+                  url: request.url,
+                  requestId: request.id,
+                };
+              },
+            },
           },
+  });
+
+  app.addHook('onRequest', async (request, reply) => {
+    const requestId =
+      typeof request.headers['x-relaybox-request-id'] === 'string'
+        ? request.headers['x-relaybox-request-id']
+        : request.id;
+    reply.header('x-relaybox-request-id', requestId);
   });
 
   const allowedOrigins = env.CORS_ORIGIN.split(',')

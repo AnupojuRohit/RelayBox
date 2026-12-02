@@ -1,5 +1,26 @@
 export type DeliveryStatus = 'PENDING' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED';
 export type MetricsWindow = '1h' | '24h' | '7d';
+export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+export type DestinationHealthStatus =
+  | 'HEALTHY'
+  | 'DEGRADED'
+  | 'OPEN_CIRCUIT'
+  | 'RECOVERING'
+  | 'UNKNOWN';
+
+export interface DestinationCircuitInfo {
+  state: CircuitState;
+  failureThreshold: number;
+  openDurationMs: number;
+  halfOpenMaxProbes: number;
+  successThreshold: number;
+  consecutiveFailures: number;
+  consecutiveSuccesses: number;
+  openedAt: string | null;
+  openUntil: string | null;
+  lastFailureAt: string | null;
+  lastSuccessAt: string | null;
+}
 
 export interface ApiErrorPayload {
   error: {
@@ -14,6 +35,10 @@ export interface Destination {
   name: string;
   url: string;
   isActive: boolean;
+  rateLimitRequestsPerMinute: number | null;
+  rateLimitActive: boolean;
+  health: DestinationHealthStatus;
+  circuit: DestinationCircuitInfo;
   createdAt: string;
   updatedAt: string;
 }
@@ -253,6 +278,9 @@ export interface SystemHealth {
       lastHeartbeatAt: string;
       pollIntervalMs: number;
       processedCount: number;
+      concurrency: number;
+      activeCount: number;
+      failedCount: number;
     }>;
   };
   checkedAt: string;

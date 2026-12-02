@@ -78,6 +78,37 @@ describe('Destinations API', () => {
     }
   });
 
+  it('validates and persists destination rate-limit settings', async () => {
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/destinations',
+      payload: {
+        name: 'Rate Limited',
+        url: 'https://example.com/rate-limited',
+        rateLimitRequestsPerMinute: 60,
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+    expect(createRes.json().rateLimitRequestsPerMinute).toBe(60);
+    expect(createRes.json().rateLimitActive).toBe(true);
+
+    const patchRes = await app.inject({
+      method: 'PATCH',
+      url: `/destinations/${createRes.json().id}`,
+      payload: { rateLimitRequestsPerMinute: null },
+    });
+    expect(patchRes.statusCode).toBe(200);
+    expect(patchRes.json().rateLimitRequestsPerMinute).toBeNull();
+    expect(patchRes.json().rateLimitActive).toBe(false);
+
+    const invalidRes = await app.inject({
+      method: 'PATCH',
+      url: `/destinations/${createRes.json().id}`,
+      payload: { rateLimitRequestsPerMinute: 0 },
+    });
+    expect(invalidRes.statusCode).toBe(400);
+  });
+
   it('updates a destination and returns 404 for missing destinations', async () => {
     const createRes = await app.inject({
       method: 'POST',

@@ -3,6 +3,7 @@ import { DeliveryStatus, type Prisma, type PrismaClient } from '@prisma/client';
 import { generateWebhookSecret } from '../../lib/crypto.js';
 import { NotFoundError } from '../../lib/errors.js';
 import { validateDestinationUrlSyntax, type UrlSecurityOptions } from '../../lib/url-security.js';
+import { resetCircuitBreaker } from '../deliveries/circuit-breaker.js';
 import { sendWebhookHttpRequest } from '../deliveries/http-sender.js';
 import {
   toPublicDestination,
@@ -34,6 +35,19 @@ export async function createDestination(
       url: parsedUrl.toString(),
       secret,
       isActive: input.isActive,
+      rateLimitRequestsPerMinute: input.rateLimitRequestsPerMinute ?? null,
+      ...(input.circuitFailureThreshold !== undefined
+        ? { circuitFailureThreshold: input.circuitFailureThreshold }
+        : {}),
+      ...(input.circuitOpenDurationMs !== undefined
+        ? { circuitOpenDurationMs: input.circuitOpenDurationMs }
+        : {}),
+      ...(input.circuitHalfOpenMaxProbes !== undefined
+        ? { circuitHalfOpenMaxProbes: input.circuitHalfOpenMaxProbes }
+        : {}),
+      ...(input.circuitSuccessThreshold !== undefined
+        ? { circuitSuccessThreshold: input.circuitSuccessThreshold }
+        : {}),
     },
   });
 
@@ -125,7 +139,7 @@ export async function getDestinationById(
   }
 
   return {
-    ...toPublicDestination(destination),
+    ...toPublicDestination(destination, stats.total),
     stats,
     recentDeliveries,
   };
@@ -198,9 +212,40 @@ export async function updateDestination(
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(normalizedUrl !== undefined ? { url: normalizedUrl } : {}),
       ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+      ...(input.rateLimitRequestsPerMinute !== undefined
+        ? { rateLimitRequestsPerMinute: input.rateLimitRequestsPerMinute }
+        : {}),
+      ...(input.circuitFailureThreshold !== undefined
+        ? { circuitFailureThreshold: input.circuitFailureThreshold }
+        : {}),
+      ...(input.circuitOpenDurationMs !== undefined
+        ? { circuitOpenDurationMs: input.circuitOpenDurationMs }
+        : {}),
+      ...(input.circuitHalfOpenMaxProbes !== undefined
+        ? { circuitHalfOpenMaxProbes: input.circuitHalfOpenMaxProbes }
+        : {}),
+      ...(input.circuitSuccessThreshold !== undefined
+        ? { circuitSuccessThreshold: input.circuitSuccessThreshold }
+        : {}),
     },
   });
 
+  return toPublicDestination(updated);
+}
+
+export async function resetDestinationCircuit(
+  deps: DestinationsServiceDeps,
+  id: string,
+): Promise<PublicDestination> {
+  const existing = await deps.prisma.destination.findFirst({
+    where: { id, deletedAt: null },
+  });
+
+  if (!existing) {
+    throw new NotFoundError('Destination', id);
+  }
+
+  const updated = await resetCircuitBreaker(deps.prisma, id);
   return toPublicDestination(updated);
 }
 

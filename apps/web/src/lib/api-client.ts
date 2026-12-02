@@ -127,7 +127,12 @@ export const apiClient = {
     return requestJson<DestinationDetail>(`/destinations/${encodeURIComponent(id)}`);
   },
 
-  createDestination(input: { name: string; url: string; isActive?: boolean }) {
+  createDestination(input: {
+    name: string;
+    url: string;
+    isActive?: boolean;
+    rateLimitRequestsPerMinute?: number | null;
+  }) {
     return requestJson<CreatedDestination>('/destinations', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -136,12 +141,28 @@ export const apiClient = {
 
   updateDestination(
     id: string,
-    input: { name?: string; url?: string; isActive?: boolean },
+    input: {
+      name?: string;
+      url?: string;
+      isActive?: boolean;
+      rateLimitRequestsPerMinute?: number | null;
+      circuitFailureThreshold?: number;
+      circuitOpenDurationMs?: number;
+      circuitHalfOpenMaxProbes?: number;
+      circuitSuccessThreshold?: number;
+    },
   ) {
     return requestJson<Destination>(`/destinations/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(input),
     });
+  },
+
+  resetDestinationCircuit(id: string) {
+    return requestJson<Destination>(
+      `/destinations/${encodeURIComponent(id)}/circuit/reset`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
   },
 
   deleteDestination(id: string) {

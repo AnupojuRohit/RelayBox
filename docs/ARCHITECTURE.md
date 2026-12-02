@@ -44,8 +44,12 @@ Before both destination registration (syntax check) and HTTP delivery (DNS resol
 - Pins the TCP socket to the validated IP using a custom `lookup` function on `http.request` / `https.request`, mitigating DNS rebinding TOCTOU races while preserving `Host` and TLS SNI.
 - Does not follow HTTP 3xx redirects automatically.
 
+**Engineering Controls:**
+- Destinations may set `rateLimitRequestsPerMinute`; coordination is persisted on the destination row and reserved atomically through PostgreSQL row locking. Rate-limited deliveries remain PENDING and are not counted as HTTP attempts.
+- Workers enforce `WORKER_CONCURRENCY`; heartbeats expose configured and active in-flight capacity.
+- Destination claim buckets are interleaved to reduce noisy-destination monopolization.
+
 **MVP Limitations:**
-- No per-destination rate limiting or circuit breaker yet.
 - Polling-based worker (`WORKER_POLL_INTERVAL_MS`, default 2s) rather than `LISTEN/NOTIFY` push wakeup.
 
 ## 6. Phase 3 & 4 Extensions
@@ -54,3 +58,8 @@ Before both destination registration (syntax check) and HTTP delivery (DNS resol
 - **Worker Heartbeat**: Workers upsert `worker_heartbeats` at `WORKER_HEARTBEAT_INTERVAL_MS` (default 10s) and mark `STOPPED` on graceful shutdown; `/health/system` treats heartbeats older than 30s as stale.
 - **Local Receiver (`apps/receiver`)**: Standalone Fastify consumer persisting requests and simulation config in `apps/receiver/data/*.json` (single-process local-dev limitation).
 - **Dashboard (`apps/web`)**: Next.js App Router UI on port `3001` communicating with `apps/api` (`3000`) via CORS-configured JSON endpoints.
+
+## 7. Phase 7 — Destination Circuit Breakers
+
+- **Failure Isolation**: Each destination tracks `CLOSED`, `OPEN`, and `HALF_OPEN` state in PostgreSQL (`destinations` table). Remote transport/5xx/408 failures increment `circuit_consecutive_failures` until `circuit_failure_threshold` opens the circuit for `circuit_open_duration_ms`.
+- **Pre-claim Skipping & Probe Reservation**: `claimPendingDeliveries` skips `OPEN` destinations until `circuit_open_until <= NOW()`, avoiding wasted worker capacity and fake `DeliveryAttempt` rows. `reserveCircuitBreakerSlot` uses `FOR UPDATE` row locking to cap concurrent `HALF_OPEN` probes and recover expired probe reservations after `leaseTimeoutMs`. See [CIRCUIT_BREAKER.md](CIRCUIT_BREAKER.md).

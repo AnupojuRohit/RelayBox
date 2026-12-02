@@ -21,19 +21,42 @@ enum DeliveryStatus {
   FAILED
 }
 
+enum CircuitState {
+  CLOSED
+  OPEN
+  HALF_OPEN
+}
+
 model Destination {
-  id        String    @id @default(cuid())
-  name      String
-  url       String
-  secret    String
-  isActive  Boolean   @default(true) @map("is_active")
-  deletedAt DateTime? @map("deleted_at")
-  createdAt DateTime  @default(now()) @map("created_at")
-  updatedAt DateTime  @updatedAt @map("updated_at")
+  id                                String       @id @default(cuid())
+  name                              String
+  url                               String
+  secret                            String
+  isActive                          Boolean      @default(true) @map("is_active")
+  rateLimitRequestsPerMinute        Int?         @map("rate_limit_requests_per_minute")
+  rateLimitWindowStartedAt          DateTime?    @map("rate_limit_window_started_at")
+  rateLimitRequestsInWindow         Int          @default(0) @map("rate_limit_requests_in_window")
+  circuitState                      CircuitState @default(CLOSED) @map("circuit_state")
+  circuitFailureThreshold           Int          @default(5) @map("circuit_failure_threshold")
+  circuitOpenDurationMs             Int          @default(60000) @map("circuit_open_duration_ms")
+  circuitHalfOpenMaxProbes          Int          @default(3) @map("circuit_half_open_max_probes")
+  circuitSuccessThreshold           Int          @default(2) @map("circuit_success_threshold")
+  circuitConsecutiveFailures        Int          @default(0) @map("circuit_consecutive_failures")
+  circuitConsecutiveSuccesses       Int          @default(0) @map("circuit_consecutive_successes")
+  circuitHalfOpenInFlight           Int          @default(0) @map("circuit_half_open_in_flight")
+  circuitHalfOpenProbeReservedAt    DateTime?    @map("circuit_half_open_probe_reserved_at")
+  circuitOpenedAt                   DateTime?    @map("circuit_opened_at")
+  circuitOpenUntil                  DateTime?    @map("circuit_open_until")
+  circuitLastFailureAt              DateTime?    @map("circuit_last_failure_at")
+  circuitLastSuccessAt              DateTime?    @map("circuit_last_success_at")
+  deletedAt                         DateTime?    @map("deleted_at")
+  createdAt                         DateTime     @default(now()) @map("created_at")
+  updatedAt                         DateTime     @updatedAt @map("updated_at")
 
   deliveries Delivery[]
 
   @@index([isActive, deletedAt])
+  @@index([circuitState, circuitOpenUntil])
   @@map("destinations")
 }
 
@@ -65,6 +88,8 @@ model Delivery {
   lastErrorMessage String?        @map("last_error_message")
   isReplay         Boolean        @default(false) @map("is_replay")
   replayedFromId   String?        @map("replayed_from_id")
+  delayedByRateLimit Boolean      @default(false) @map("delayed_by_rate_limit")
+  rateLimitDelayCount Int         @default(0) @map("rate_limit_delay_count")
   completedAt      DateTime?      @map("completed_at")
   createdAt        DateTime       @default(now()) @map("created_at")
   updatedAt        DateTime       @updatedAt @map("updated_at")
@@ -106,6 +131,9 @@ model WorkerHeartbeat {
   lastHeartbeatAt DateTime @default(now()) @map("last_heartbeat_at")
   pollIntervalMs  Int      @map("poll_interval_ms")
   processedCount  Int      @default(0) @map("processed_count")
+  concurrency     Int      @default(5)
+  activeCount     Int      @default(0) @map("active_count")
+  failedCount     Int      @default(0) @map("failed_count")
   status          String   @default("ACTIVE")
 
   @@index([lastHeartbeatAt])

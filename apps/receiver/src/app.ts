@@ -22,7 +22,30 @@ export async function buildReceiverApp(
   options: BuildReceiverOptions = {},
 ): Promise<{ app: FastifyInstance; store: ReceiverStore }> {
   const app = Fastify({
-    logger: options.logger === false ? false : { level: 'info' },
+    logger:
+      options.logger === false
+        ? false
+        : {
+            level: process.env.RECEIVER_LOG_LEVEL ?? 'info',
+            base: { service: 'relaybox-receiver' },
+            serializers: {
+              req(request) {
+                return {
+                  method: request.method,
+                  url: request.url,
+                  requestId: request.id,
+                };
+              },
+            },
+          },
+  });
+
+  app.addHook('onRequest', async (request, reply) => {
+    const requestId =
+      typeof request.headers['x-relaybox-request-id'] === 'string'
+        ? request.headers['x-relaybox-request-id']
+        : request.id;
+    reply.header('x-relaybox-request-id', requestId);
   });
 
   await app.register(cors, {

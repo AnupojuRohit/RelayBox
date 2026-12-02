@@ -22,6 +22,7 @@ export default function DestinationsPage() {
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [isActive, setIsActive] = useState(true);
+  const [rateLimitRequestsPerMinute, setRateLimitRequestsPerMinute] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const [createdSecret, setCreatedSecret] = useState<CreatedDestination | null>(null);
@@ -56,11 +57,20 @@ export default function DestinationsPage() {
     e.preventDefault();
     setSubmitting(true);
     try {
-      const created = await apiClient.createDestination({ name, url, isActive });
+      const created = await apiClient.createDestination({
+        name,
+        url,
+        isActive,
+        rateLimitRequestsPerMinute:
+          rateLimitRequestsPerMinute.trim() === ''
+            ? null
+            : Number(rateLimitRequestsPerMinute),
+      });
       setCreatedSecret(created);
       setName('');
       setUrl('');
       setIsActive(true);
+      setRateLimitRequestsPerMinute('');
       setShowCreate(false);
       await load();
     } catch (err) {
@@ -216,6 +226,20 @@ export default function DestinationsPage() {
                 onChange={(e) => setUrl(e.target.value)}
                 placeholder="https://example.com/webhooks"
                 className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">
+                Requests per minute (optional)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={6000}
+                value={rateLimitRequestsPerMinute}
+                onChange={(e) => setRateLimitRequestsPerMinute(e.target.value)}
+                placeholder="No custom limit"
+                className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white"
               />
             </div>
           </div>

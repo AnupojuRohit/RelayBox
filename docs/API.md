@@ -4,6 +4,8 @@ Base URL (local default): `http://localhost:3000`
 
 All request and response bodies use `application/json`.
 
+All mutating and read API responses include an `x-relaybox-request-id` response header. Send this header on follow-up requests to help correlate API and receiver logs.
+
 ## Error Format
 
 Errors follow a consistent envelope:
@@ -81,7 +83,8 @@ Registers a new webhook destination and generates a signing secret (`whsec_...`)
 {
   "name": "Orders Service",
   "url": "https://example.com/webhooks/orders",
-  "isActive": true
+  "isActive": true,
+  "rateLimitRequestsPerMinute": 60
 }
 ```
 
@@ -93,6 +96,8 @@ Registers a new webhook destination and generates a signing secret (`whsec_...`)
   "name": "Orders Service",
   "url": "https://example.com/webhooks/orders",
   "isActive": true,
+  "rateLimitRequestsPerMinute": 60,
+  "rateLimitActive": true,
   "secret": "whsec_...",
   "createdAt": "2026-12-01T14:00:00.000Z",
   "updatedAt": "2026-12-01T14:00:00.000Z"
@@ -233,6 +238,8 @@ Lists deliveries with pagination and filters:
 Retrieves a delivery along with its event, destination metadata (no `secret`), and ordered `attempts` history.
 
 - `POST /destinations/:id/test`: Sends a non-persisted synthetic `relaybox.test` webhook through RelayBox's SSRF and HMAC-SHA256 pipeline and returns `{ destinationId, persisted: false, ok, httpStatus, durationMs, errorCode, errorMessage, responseSnippet }`.
+- `POST /destinations/:id/circuit/reset`: Administratively resets the destination's circuit breaker to `CLOSED` (`consecutiveFailures: 0`, `consecutiveSuccesses: 0`, `openUntil: null`) and returns the updated public destination object.
+- `POST /destinations` & `PATCH /destinations/:id` also accept optional circuit breaker settings: `circuitFailureThreshold` (`1..100`), `circuitOpenDurationMs` (`1000..3600000`), `circuitHalfOpenMaxProbes` (`1..20`), `circuitSuccessThreshold` (`1..20`), and `rateLimitRequestsPerMinute` (`1..6000` or `null`). `GET /destinations/:id` includes `health` (`HEALTHY | DEGRADED | OPEN_CIRCUIT | RECOVERING | UNKNOWN`) and `circuit` status.
 
 ### `GET /events`
 

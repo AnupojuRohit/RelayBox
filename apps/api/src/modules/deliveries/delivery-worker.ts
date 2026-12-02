@@ -3,8 +3,15 @@ import { DeliveryStatus, type PrismaClient } from '@prisma/client';
 import type { FastifyBaseLogger } from 'fastify';
 import type { UrlSecurityOptions } from '../../lib/url-security.js';
 import {
+  recordCircuitBreakerFailure,
+  recordCircuitBreakerSuccess,
+  releaseCircuitBreakerProbeSlot,
+  reserveCircuitBreakerSlot,
+} from './circuit-breaker.js';
+import {
   claimPendingDeliveries,
   recoverStaleDeliveries,
+  reserveDestinationRateLimit,
   type ClaimedDelivery,
 } from './delivery-claimer.js';
 import { sendWebhookHttpRequest } from './http-sender.js';
@@ -34,6 +41,8 @@ export interface WorkerTickResult {
   succeeded: number;
   retried: number;
   failed: number;
+  rateLimitDelayed: number;
+  circuitDelayed: number;
 }
 
 export class DeliveryWorker {
@@ -54,6 +63,12 @@ export class DeliveryWorker {
   private inFlightPromise: Promise<unknown> | null = null;
   private processedCount = 0;
   private lastHeartbeatAtMs = 0;
+  private activeCount = 0;
+  private failedCount = 0;
+
+  public get workerIdValue(): string {
+    return this.workerId;
+  }
 
   constructor(options: DeliveryWorkerOptions) {
     this.prisma = options.prisma;
@@ -89,6 +104,7 @@ export class DeliveryWorker {
     if (this.inFlightPromise) {
       await this.inFlightPromise;
     }
+    this.activeCount = 0;
     await this.recordHeartbeat('STOPPED', true);
     this.logger.info({ workerId: this.workerId }, 'RelayBox delivery worker stopped');
   }
@@ -106,12 +122,18 @@ export class DeliveryWorker {
           id: this.workerId,
           pollIntervalMs: this.pollIntervalMs,
           processedCount: this.processedCount,
+          concurrency: this.concurrency,
+          activeCount: this.activeCount,
+          failedCount: this.failedCount,
           status,
           lastHeartbeatAt: new Date(nowMs),
         },
         update: {
           pollIntervalMs: this.pollIntervalMs,
           processedCount: this.processedCount,
+          concurrency: this.concurrency,
+          activeCount: this.activeCount,
+          failedCount: this.failedCount,
           status,
           lastHeartbeatAt: new Date(nowMs),
         },
@@ -151,6 +173,7 @@ export class DeliveryWorker {
       this.prisma,
       this.workerId,
       this.batchSize,
+      this.leaseTimeoutMs,
     );
 
     const summary: WorkerTickResult = {
@@ -159,6 +182,8 @@ export class DeliveryWorker {
       succeeded: 0,
       retried: 0,
       failed: 0,
+      rateLimitDelayed: 0,
+      circuitDelayed: 0,
     };
 
     if (claimed.length === 0) {
@@ -174,11 +199,27 @@ export class DeliveryWorker {
         while (queue.length > 0) {
           const item = queue.shift();
           if (!item) break;
-          const outcome = await this.processDelivery(item);
-          this.processedCount += 1;
-          if (outcome === 'succeeded') summary.succeeded += 1;
-          else if (outcome === 'retried') summary.retried += 1;
-          else summary.failed += 1;
+          this.activeCount += 1;
+          await this.recordHeartbeat('ACTIVE');
+          let outcome: 'succeeded' | 'retried' | 'failed' | 'rate_limited' | 'circuit_delayed';
+          try {
+            outcome = await this.processDelivery(item);
+          } finally {
+            this.activeCount = Math.max(0, this.activeCount - 1);
+          }
+          if (outcome === 'rate_limited') {
+            summary.rateLimitDelayed += 1;
+          } else if (outcome === 'circuit_delayed') {
+            summary.circuitDelayed += 1;
+          } else {
+            this.processedCount += 1;
+            if (outcome === 'succeeded') summary.succeeded += 1;
+            else if (outcome === 'retried') summary.retried += 1;
+            else {
+              summary.failed += 1;
+              this.failedCount += 1;
+            }
+          }
         }
       }),
     );
@@ -188,7 +229,7 @@ export class DeliveryWorker {
 
   private async processDelivery(
     delivery: ClaimedDelivery,
-  ): Promise<'succeeded' | 'retried' | 'failed'> {
+  ): Promise<'succeeded' | 'retried' | 'failed' | 'rate_limited' | 'circuit_delayed'> {
     const attemptNumber = delivery.attemptCount + 1;
 
     if (!delivery.destination.isActive || delivery.destination.deletedAt !== null) {
@@ -237,6 +278,68 @@ export class DeliveryWorker {
       return 'failed';
     }
 
+    const circuitReservation = await reserveCircuitBreakerSlot(
+      this.prisma,
+      delivery.destinationId,
+      this.leaseTimeoutMs,
+    );
+    if (!circuitReservation.allowed) {
+      const retryAt = circuitReservation.retryAt ?? new Date(Date.now() + 5000);
+      await this.prisma.delivery.update({
+        where: { id: delivery.id },
+        data: {
+          status: DeliveryStatus.PENDING,
+          nextAttemptAt: retryAt,
+          lockedAt: null,
+          lockedBy: null,
+        },
+      });
+      this.logger.info(
+        {
+          deliveryId: delivery.id,
+          eventId: delivery.eventId,
+          destinationId: delivery.destinationId,
+          circuitState: circuitReservation.circuitState,
+          nextAttemptAt: retryAt.toISOString(),
+          outcome: 'circuit_delayed',
+        },
+        'Delivery postponed because destination circuit is open or probe slots are full',
+      );
+      return 'circuit_delayed';
+    }
+
+    const reservation = await reserveDestinationRateLimit(
+      this.prisma,
+      delivery.destinationId,
+    );
+    if (!reservation.allowed && reservation.retryAt) {
+      if (circuitReservation.isProbe) {
+        await releaseCircuitBreakerProbeSlot(this.prisma, delivery.destinationId);
+      }
+      await this.prisma.delivery.update({
+        where: { id: delivery.id },
+        data: {
+          status: DeliveryStatus.PENDING,
+          nextAttemptAt: reservation.retryAt,
+          lockedAt: null,
+          lockedBy: null,
+          delayedByRateLimit: true,
+          rateLimitDelayCount: { increment: 1 },
+        },
+      });
+      this.logger.info(
+        {
+          deliveryId: delivery.id,
+          eventId: delivery.eventId,
+          destinationId: delivery.destinationId,
+          nextAttemptAt: reservation.retryAt.toISOString(),
+          outcome: 'rate_limited',
+        },
+        'Delivery delayed by destination rate limit',
+      );
+      return 'rate_limited';
+    }
+
     const result = await sendWebhookHttpRequest({
       deliveryId: delivery.id,
       attemptNumber,
@@ -280,6 +383,12 @@ export class DeliveryWorker {
         }),
       ]);
 
+      await recordCircuitBreakerSuccess(
+        this.prisma,
+        delivery.destinationId,
+        circuitReservation.isProbe,
+      );
+
       this.logger.info(
         {
           deliveryId: delivery.id,
@@ -296,6 +405,12 @@ export class DeliveryWorker {
     }
 
     const errorCode = result.errorCode ?? 'UNEXPECTED_ERROR';
+    await recordCircuitBreakerFailure(
+      this.prisma,
+      delivery.destinationId,
+      errorCode,
+      circuitReservation.isProbe,
+    );
     const canRetry =
       isRetryableOutcome(errorCode) && attemptNumber < delivery.maxAttempts;
 

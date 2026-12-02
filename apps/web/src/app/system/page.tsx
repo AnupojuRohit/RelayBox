@@ -86,6 +86,9 @@ export default function SystemHealthPage() {
                     <th className="px-4 py-2.5">Worker ID</th>
                     <th className="px-4 py-2.5">Status</th>
                     <th className="px-4 py-2.5">Processed</th>
+                    <th className="px-4 py-2.5">Concurrency</th>
+                    <th className="px-4 py-2.5">Active</th>
+                    <th className="px-4 py-2.5">Failed</th>
                     <th className="px-4 py-2.5">Poll Interval</th>
                     <th className="px-4 py-2.5">Last Heartbeat</th>
                   </tr>
@@ -106,6 +109,9 @@ export default function SystemHealthPage() {
                         </span>
                       </td>
                       <td className="px-4 py-2.5 text-zinc-300">{w.processedCount}</td>
+                      <td className="px-4 py-2.5 text-zinc-300">{w.concurrency}</td>
+                      <td className="px-4 py-2.5 text-zinc-300">{w.activeCount}</td>
+                      <td className="px-4 py-2.5 text-zinc-300">{w.failedCount}</td>
                       <td className="px-4 py-2.5 text-zinc-400">{w.pollIntervalMs}ms</td>
                       <td className="px-4 py-2.5 text-zinc-400" title={formatExactTime(w.lastHeartbeatAt)}>
                         {formatRelativeTime(w.lastHeartbeatAt)}

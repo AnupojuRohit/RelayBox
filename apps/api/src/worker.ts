@@ -1,8 +1,24 @@
-import { prisma } from './db.js';
+import { prisma, waitForDatabase } from './db.js';
 import { env } from './env.js';
 import { DeliveryWorker } from './modules/deliveries/delivery-worker.js';
 
 async function startWorker(): Promise<void> {
+  try {
+    await waitForDatabase(prisma);
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        time: new Date().toISOString(),
+        service: 'relaybox-worker',
+        errorCode: 'DATABASE_NOT_READY',
+        message: 'Worker could not connect to PostgreSQL',
+      }),
+    );
+    await prisma.$disconnect();
+    process.exit(1);
+  }
+
   const worker = new DeliveryWorker({
     prisma,
     pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
@@ -18,7 +34,16 @@ async function startWorker(): Promise<void> {
   });
 
   const shutdown = async (signal: string) => {
-    console.info(JSON.stringify({ msg: 'Shutting down RelayBox worker', signal }));
+    console.info(
+      JSON.stringify({
+        level: 'info',
+        time: new Date().toISOString(),
+        service: 'relaybox-worker',
+        workerId: worker.workerIdValue,
+        signal,
+        msg: 'Shutting down RelayBox worker',
+      }),
+    );
     await worker.stop();
     await prisma.$disconnect();
     process.exit(0);

@@ -18,6 +18,12 @@ export default function DestinationDetailPage() {
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [isActive, setIsActive] = useState(true);
+  const [rateLimitRequestsPerMinute, setRateLimitRequestsPerMinute] = useState('');
+  const [circuitFailureThreshold, setCircuitFailureThreshold] = useState('5');
+  const [circuitOpenDurationMs, setCircuitOpenDurationMs] = useState('60000');
+  const [circuitHalfOpenMaxProbes, setCircuitHalfOpenMaxProbes] = useState('3');
+  const [circuitSuccessThreshold, setCircuitSuccessThreshold] = useState('2');
+  const [resettingCircuit, setResettingCircuit] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -32,6 +38,15 @@ export default function DestinationDetailPage() {
       setName(data.name);
       setUrl(data.url);
       setIsActive(data.isActive);
+      setRateLimitRequestsPerMinute(
+        data.rateLimitRequestsPerMinute === null
+          ? ''
+          : String(data.rateLimitRequestsPerMinute),
+      );
+      setCircuitFailureThreshold(String(data.circuit.failureThreshold));
+      setCircuitOpenDurationMs(String(data.circuit.openDurationMs));
+      setCircuitHalfOpenMaxProbes(String(data.circuit.halfOpenMaxProbes));
+      setCircuitSuccessThreshold(String(data.circuit.successThreshold));
       setError(null);
     } catch (err) {
       setError(err);
@@ -48,7 +63,19 @@ export default function DestinationDetailPage() {
     e.preventDefault();
     setSaving(true);
     try {
-      await apiClient.updateDestination(params.id, { name, url, isActive });
+      await apiClient.updateDestination(params.id, {
+        name,
+        url,
+        isActive,
+        rateLimitRequestsPerMinute:
+          rateLimitRequestsPerMinute.trim() === ''
+            ? null
+            : Number(rateLimitRequestsPerMinute),
+        circuitFailureThreshold: Number(circuitFailureThreshold),
+        circuitOpenDurationMs: Number(circuitOpenDurationMs),
+        circuitHalfOpenMaxProbes: Number(circuitHalfOpenMaxProbes),
+        circuitSuccessThreshold: Number(circuitSuccessThreshold),
+      });
       await load();
     } catch (err) {
       setError(err);
@@ -79,6 +106,18 @@ export default function DestinationDetailPage() {
     }
   }
 
+  async function handleResetCircuit() {
+    setResettingCircuit(true);
+    try {
+      await apiClient.resetDestinationCircuit(params.id);
+      await load();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setResettingCircuit(false);
+    }
+  }
+
   if (loading && !dest) {
     return <div className="h-64 rounded-lg border border-zinc-800 bg-zinc-900/30 animate-pulse" />;
   }
@@ -97,6 +136,21 @@ export default function DestinationDetailPage() {
             <div className="flex items-center gap-2">
               <h2 className="text-lg font-semibold text-white">{dest?.name ?? 'Destination'}</h2>
               {dest && <ActiveBadge active={dest.isActive} />}
+              {dest && (
+                <span
+                  className={`px-2 py-0.5 rounded text-xs font-medium border ${
+                    dest.health === 'HEALTHY'
+                      ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/70'
+                      : dest.health === 'OPEN_CIRCUIT'
+                        ? 'bg-red-950/60 text-red-300 border-red-800/70'
+                        : dest.health === 'RECOVERING' || dest.health === 'DEGRADED'
+                          ? 'bg-amber-950/60 text-amber-300 border-amber-800/70'
+                          : 'bg-zinc-900 text-zinc-400 border-zinc-700'
+                  }`}
+                >
+                  {dest.health}
+                </span>
+              )}
             </div>
             {dest && (
               <div className="flex items-center gap-2 text-xs text-zinc-500 mt-0.5">
@@ -160,6 +214,63 @@ export default function DestinationDetailPage() {
             <StatBox label="Processing" value={dest.stats.processing} />
           </div>
 
+          {/* Circuit Breaker Status */}
+          <div className="rounded-lg border border-zinc-800 bg-zinc-900/30 p-4 space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <h3 className="text-sm font-medium text-white">
+                  Circuit Breaker — <span className="font-mono">{dest.circuit.state}</span>
+                </h3>
+                <p className="text-xs text-zinc-400">
+                  Protects worker capacity by pausing outgoing requests when consecutive remote failures reach the threshold.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={
+                  resettingCircuit ||
+                  (dest.circuit.state === 'CLOSED' && dest.circuit.consecutiveFailures === 0)
+                }
+                onClick={() => void handleResetCircuit()}
+                className="px-3 py-1.5 rounded-md border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-100 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {resettingCircuit ? 'Resetting...' : 'Reset Circuit to CLOSED'}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+              <div className="rounded border border-zinc-800 bg-zinc-950 p-2.5">
+                <div className="text-zinc-400">Consecutive Failures</div>
+                <div className="text-white font-mono mt-0.5">
+                  {dest.circuit.consecutiveFailures} / {dest.circuit.failureThreshold}
+                </div>
+              </div>
+              <div className="rounded border border-zinc-800 bg-zinc-950 p-2.5">
+                <div className="text-zinc-400">Recovery Probes</div>
+                <div className="text-white font-mono mt-0.5">
+                  {dest.circuit.consecutiveSuccesses} / {dest.circuit.successThreshold}
+                </div>
+              </div>
+              <div className="rounded border border-zinc-800 bg-zinc-950 p-2.5">
+                <div className="text-zinc-400">Open Until</div>
+                <div className="text-white mt-0.5">
+                  {dest.circuit.openUntil ? formatRelativeTime(dest.circuit.openUntil) : '—'}
+                </div>
+              </div>
+              <div className="rounded border border-zinc-800 bg-zinc-950 p-2.5">
+                <div className="text-zinc-400">Last Failure / Success</div>
+                <div className="text-zinc-300 mt-0.5 truncate">
+                  {dest.circuit.lastFailureAt
+                    ? `Fail ${formatRelativeTime(dest.circuit.lastFailureAt)}`
+                    : 'No failures'}{' '}
+                  •{' '}
+                  {dest.circuit.lastSuccessAt
+                    ? `OK ${formatRelativeTime(dest.circuit.lastSuccessAt)}`
+                    : 'No successes'}
+                </div>
+              </div>
+            </div>
+          </div>
+
           <form
             onSubmit={handleSave}
             className="rounded-lg border border-zinc-800 bg-zinc-900/30 p-4 space-y-4"
@@ -184,6 +295,70 @@ export default function DestinationDetailPage() {
                   onChange={(e) => setUrl(e.target.value)}
                   className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white font-mono"
                 />
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  Requests per minute (blank disables custom limit)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={6000}
+                  value={rateLimitRequestsPerMinute}
+                  onChange={(e) => setRateLimitRequestsPerMinute(e.target.value)}
+                  className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  Circuit Failure Threshold
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={circuitFailureThreshold}
+                  onChange={(e) => setCircuitFailureThreshold(e.target.value)}
+                  className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  Circuit Open Duration (ms)
+                </label>
+                <input
+                  type="number"
+                  min={1000}
+                  max={3600000}
+                  value={circuitOpenDurationMs}
+                  onChange={(e) => setCircuitOpenDurationMs(e.target.value)}
+                  className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  Half-Open Max Probes & Success Threshold
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={circuitHalfOpenMaxProbes}
+                    onChange={(e) => setCircuitHalfOpenMaxProbes(e.target.value)}
+                    title="Max concurrent probes in HALF_OPEN"
+                    className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={circuitSuccessThreshold}
+                    onChange={(e) => setCircuitSuccessThreshold(e.target.value)}
+                    title="Consecutive probe successes to CLOSE circuit"
+                    className="w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white"
+                  />
+                </div>
               </div>
             </div>
             <div className="flex items-center justify-between flex-wrap gap-3">

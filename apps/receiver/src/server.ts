@@ -1,7 +1,15 @@
 import { buildReceiverApp } from './app.js';
 
-const PORT = Number(process.env.RECEIVER_PORT ?? 4000);
-const HOST = process.env.RECEIVER_HOST ?? '0.0.0.0';
+const portRaw = process.env.RECEIVER_PORT ?? '4000';
+const host = process.env.RECEIVER_HOST ?? '0.0.0.0';
+const port = Number(portRaw);
+
+if (!/^\d+$/.test(portRaw) || !Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error(`Invalid RECEIVER_PORT "${portRaw}"`);
+}
+if (!host.trim()) {
+  throw new Error('RECEIVER_HOST must not be empty');
+}
 
 async function start(): Promise<void> {
   const { app } = await buildReceiverApp();
@@ -14,7 +22,8 @@ async function start(): Promise<void> {
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
 
-  await app.listen({ port: PORT, host: HOST });
+  app.log.info({ port, host, service: 'relaybox-receiver' }, 'RelayBox receiver listening');
+  await app.listen({ port, host });
 }
 
 void start();

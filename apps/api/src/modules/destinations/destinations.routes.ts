@@ -10,6 +10,7 @@ import {
   deleteDestination,
   getDestinationById,
   listDestinations,
+  resetDestinationCircuit,
   testDestination,
   updateDestination,
   type DestinationsServiceDeps,
@@ -54,5 +55,11 @@ export async function registerDestinationRoutes(
     const { id } = destinationIdParamSchema.parse(request.params);
     const result = await testDestination(deps, id);
     return reply.status(200).send(result);
+  });
+
+  app.post('/destinations/:id/circuit/reset', async (request, reply) => {
+    const { id } = destinationIdParamSchema.parse(request.params);
+    const updated = await resetDestinationCircuit(deps, id);
+    return reply.status(200).send(updated);
   });
 }

@@ -1,5 +1,5 @@
 import { buildApp } from './app.js';
-import { prisma } from './db.js';
+import { prisma, waitForDatabase } from './db.js';
 import { env } from './env.js';
 
 async function start(): Promise<void> {
@@ -21,6 +21,7 @@ async function start(): Promise<void> {
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
   try {
+    await waitForDatabase(prisma);
     await app.listen({ port: env.PORT, host: env.HOST });
     app.log.info({ port: env.PORT, host: env.HOST }, 'RelayBox API listening');
   } catch (error) {
