@@ -8,6 +8,121 @@ Webhook delivery is difficult because a receiver may be slow or unavailable, req
 
 It is a single-workspace modular monolith with separately running API and worker processes. PostgreSQL is the durable source of truth. It is not a multi-tenant hosted service or a claim of production readiness.
 
+## First-Time Setup (Only Once)
+
+Complete this section for a new checkout or a newly initialized database. Afterward, use [Running RelayBox Every Time](#running-relaybox-every-time) for ordinary starts.
+
+### Requirements
+
+- Git
+- Node.js 22 (the CI baseline) and npm 9 or newer (the lockfile uses format v3)
+- Docker Desktop with Docker Compose v2 (`docker compose`), running
+
+### Clone and install
+
+In PowerShell, run these commands from the directory where you want the repository:
+
+```powershell
+git clone https://github.com/AnupojuRohit/RelayBox.git
+Set-Location RelayBox
+npm ci
+Copy-Item .env.example .env
+```
+
+### Configure the local environment
+
+Open `.env` and check these settings before starting PostgreSQL:
+
+- Keep `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, and `POSTGRES_PORT` consistent with `DATABASE_URL`. Compose requires all four `POSTGRES_*` values; the API and Prisma require `DATABASE_URL`.
+- Use a private local database password, and do not commit `.env`.
+- Keep `NODE_ENV=development`. Set `ALLOW_PRIVATE_DESTINATIONS=true` only for this local demo so the API can send to the loopback Local Receiver. This relaxes destination URL protections; do not use it in production. Set it back to `false` when local loopback delivery is no longer needed.
+- Set `API_KEY_PEPPER` to a stable, private value of at least 32 characters. Keep it unchanged while keys exist: changing it makes existing API keys unusable. Production requires it; local development has a code fallback.
+
+The receiver uses its built-in defaults (`127.0.0.1:4000`) and saves its configuration and request history under `apps/receiver/data/`; it does not read settings from the root `.env`.
+
+### Start PostgreSQL and initialize the database
+
+From the repository root, start the Compose database, generate the Prisma client, and apply the checked-in migrations:
+
+```powershell
+docker compose up -d
+npm run prisma:generate
+npm run prisma:migrate:deploy
+```
+
+Run Prisma generation and migrations for a fresh database, and apply migrations again only when a later application update adds migrations. Ordinary restarts do not require database initialization.
+
+### Create the first dashboard API key
+
+With PostgreSQL running and migrations applied, create a key using the [key recovery command](#generating-or-recovering-an-api-key). The API and dashboard do not need to be running for this command. Copy the printed secret immediately and keep it in a password manager or another secure store; the database stores a hash, not a recoverable secret.
+
+### Start the services and finish dashboard setup
+
+Start the five processes using the next section, [Running RelayBox Every Time](#running-relaybox-every-time). Then:
+
+1. Open [Developer & API Keys](http://localhost:3001/developer), enter the key created above, and connect the dashboard. The dashboard keeps the key in memory, so you may need to enter it again after refreshing or reopening the browser.
+2. Open [Destinations](http://localhost:3001/destinations), choose **Use Local Receiver URL**, and register `http://127.0.0.1:4000/webhook`.
+3. Copy the destination signing secret shown after creating the destination. Open the [Local Receiver](http://127.0.0.1:4000), enter that secret in **Destination Signing Secret**, and click **Apply Config**. Do not put the signing secret in the README or source control.
+
+The destination/API-key records are stored in PostgreSQL. The receiver's signing secret and request history are stored locally under `apps/receiver/data/`. Both persist across ordinary restarts; reconfigure only if you intentionally remove or replace that data.
+
+## Running RelayBox Every Time
+
+After first-time setup, open **five PowerShell terminals**, each with the repository root as its working directory. Run exactly one command per terminal:
+
+| Terminal | Purpose | Command |
+|---|---|---|
+| 1 | Database | `docker compose up -d` |
+| 2 | API | `npm run dev` |
+| 3 | Background Worker | `npm run worker:dev` |
+| 4 | Frontend | `npm run web:dev` |
+| 5 | Local Receiver | `npm run receiver:dev` |
+
+Terminals 2–5 each run a long-lived foreground process. Terminal 1 starts PostgreSQL as a detached Docker container (`-d`) and returns to a prompt; leave that container running. Keep all five terminal windows open during the demo. Once the services have started, open the dashboard:
+
+- Dashboard: [http://localhost:3001](http://localhost:3001)
+- Developer & API Keys: [http://localhost:3001/developer](http://localhost:3001/developer)
+- Destinations: [http://localhost:3001/destinations](http://localhost:3001/destinations)
+- Local Receiver: [http://127.0.0.1:4000](http://127.0.0.1:4000)
+
+PostgreSQL data, API keys, and destinations persist across ordinary restarts. The dashboard keeps the entered API key in browser memory only, so enter the existing key again if prompted after a refresh or browser restart. **Do not generate another key during normal startup.** Do not rerun migrations, builds, tests, or database initialization every time; those are for first-time setup, a relevant code change, a new migration, or a specific recovery need.
+
+The API is separate from the frontend. Opening `http://localhost:3000/` may return `Route GET:/ not found`; this is a harmless response because the API does not serve the dashboard. Use `http://localhost:3001` for the frontend.
+
+## Generating or Recovering an API Key
+
+This is an additional recovery/administrative command, **not a sixth everyday startup step**. Run it from the repository root only when the existing secret is lost or a replacement is required, with PostgreSQL available and the schema migrated:
+
+```powershell
+npm --workspace=@relaybox/api exec tsx -- scripts/create-local-key.ts
+```
+
+The script creates a new API key record and stores its hash in PostgreSQL. It prints the actual secret once; copy it at generation time and store it securely. The original secret cannot be recovered from its database hash. Enter the new key in the dashboard's Developer & API Keys page. Do not paste real keys into this README, other documentation, or source control. This creates an additional key; revoke an old key through the dashboard if it should no longer be valid.
+
+## Stopping RelayBox
+
+Press `Ctrl+C` in the API, worker, frontend, and receiver terminals to stop those processes. If you also want to stop PostgreSQL, run this from the repository root:
+
+```powershell
+docker compose stop postgres
+```
+
+This stops the database container without deleting its data. Do not remove Docker volumes or reset the database as part of ordinary shutdown.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Port already in use | Free the default port by stopping the conflicting process. API (`PORT`), receiver (`RECEIVER_PORT`), and PostgreSQL (`POSTGRES_PORT`) can be configured; keep related URLs and `DATABASE_URL` consistent if you change them. Defaults are API `3000`, dashboard `3001`, receiver `4000`, and PostgreSQL `5432`. |
+| PostgreSQL unavailable | Ensure Docker Desktop is running and start the database with `docker compose up -d`. Check that `.env` `DATABASE_URL` matches the Compose database settings; the API also exposes `/health/db`. |
+| API returns 401 or 403 | `401` means the bearer key is missing, invalid, or revoked. `403` means a valid key lacks the required scope. Enter the existing key in the dashboard; generate a replacement only if the secret was lost. |
+| Dashboard says a valid API key is required | Enter the existing key on [Developer & API Keys](http://localhost:3001/developer). The key is memory-only and is cleared by a browser refresh. Confirm the API is running on port `3000`. |
+| Frontend cannot be reached | Check the `npm run web:dev` terminal and open [http://localhost:3001](http://localhost:3001). |
+| Local Receiver cannot be reached | Check the `npm run receiver:dev` terminal and open [http://127.0.0.1:4000](http://127.0.0.1:4000). The receiver binds to loopback by default. |
+| Worker is not processing deliveries | Check the `npm run worker:dev` terminal and PostgreSQL availability. Confirm an active destination exists and that the event was ingested after it was active; retry delays and an open circuit can defer delivery. There is no separate scheduler process. |
+
+For more detailed operational troubleshooting, see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
 ```mermaid
 flowchart LR
   Client[Calling application] -->|Scoped bearer key and event| API[Fastify API]
@@ -169,73 +284,7 @@ Relaybox/
 
 The workspaces also include apps/receiver for local webhook testing and packages/sdk for a TypeScript client. The examples and docs directories provide integration samples and engineering references.
 
-## Quickstart
-
-### 1. Prerequisites
-
-- Node.js 22, matching the version configured in CI. No package engine minimum is declared.
-- npm with lockfile v3 support.
-- Docker Desktop running with Docker Compose.
-- Git.
-
-### 2. Install Dependencies & Configure Environment
-
-```powershell
-npm ci
-Copy-Item .env.example .env
-```
-
-Before starting, edit .env for local development:
-
-- Keep POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, POSTGRES_PORT, and DATABASE_URL consistent. Sample settings are local-only.
-- Set HOST to 127.0.0.1 for a single-machine API.
-- Set API_KEY_PEPPER to a stable private value of at least 32 characters before creating keys. Changing it invalidates existing keys.
-- Set ALLOW_PRIVATE_DESTINATIONS=true only for the local receiver demo while NODE_ENV=development. Production validation rejects this setting.
-- Enable DEV_BOOTSTRAP_API_KEY only for first-key creation on a fresh database; the route is non-production and only works while no keys exist.
-
-### 3. Start PostgreSQL & Apply Migrations
-
-```bash
-npm run db:up
-npm run prisma:generate
-npm run prisma:migrate:deploy
-```
-
-### 4. Run the API & Worker
-
-In terminal 1 (API server):
-
-```bash
-npm run dev
-```
-
-In terminal 2 (Background delivery worker):
-
-```bash
-npm run worker:dev
-```
-
-In terminal 3 (Local webhook receiver on `http://localhost:4000`):
-
-```bash
-npm run receiver:dev
-```
-
-In terminal 4 (Next.js dashboard on `http://localhost:3001`):
-
-```bash
-npm run web:dev
-```
-
-For production-style built execution:
-
-```bash
-npm run build
-npm --workspace=@relaybox/api run start
-npm run worker
-```
-
-### 5. Run Verification Checks
+## Development verification (optional)
 
 ```bash
 npm run typecheck
@@ -243,7 +292,7 @@ npm run build
 npm test
 ```
 
-For a fresh local database, create an isolated test database once before the first test run (tests refuse to use the development database):
+Tests refuse to use the development database. For a fresh local setup, create an isolated test database once before the first test run:
 
 ```powershell
 $dbUser = Read-Host 'PostgreSQL role name'
@@ -254,14 +303,6 @@ $env:DATABASE_URL = [System.Net.NetworkCredential]::new('', $secureTestUrl).Pass
 npm run prisma:migrate:deploy
 Remove-Item Env:DATABASE_URL
 npm test
-```
-
-### 6. Stop the Application
-
-Stop the API and worker processes with `Ctrl+C`, then stop PostgreSQL:
-
-```bash
-npm run db:down
 ```
 
 ## Environment variable reference
@@ -334,8 +375,8 @@ Invalid/missing bearer keys return 401. A valid key without the required scope r
 
 ## End-to-end demo
 
-1. Start PostgreSQL, migrate, and run API, worker, receiver, and web terminals above.
-2. On a fresh local database, enable DEV_BOOTSTRAP_API_KEY and use the Developer page to create the first key. It is shown once. Include events:write and any read/destination scopes needed.
+1. Complete [first-time setup](#first-time-setup-only-once), then start the five terminals in [Running RelayBox Every Time](#running-relaybox-every-time).
+2. Create the first key with the recovery command if needed, then enter it on the Developer page. The script grants the local key all API scopes and prints its secret only once.
 3. Create a destination with the local receiver URL. Copy its one-time whsec signing secret into the receiver UI.
 4. Securely prompt for a key and submit a sample event:
 
